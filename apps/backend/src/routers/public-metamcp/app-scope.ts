@@ -2,14 +2,10 @@ import express from "express";
 
 import { describeDbError } from "@/lib/db-error-summary";
 import type { ApiKeyAuthenticatedRequest } from "@/middleware/api-key-oauth.middleware";
-import { sendEndpointNotFound } from "@/middleware/endpoint-not-found";
 import logger from "@/utils/logger";
 
 import { resolveNamespaceApp } from "../../lib/metamcp/metamcp-middleware/namespace-server-lookup";
-import {
-  APP_SEGMENT_MAX_LENGTH,
-  type SessionScope,
-} from "../../lib/metamcp/session-scope";
+import type { SessionScope } from "../../lib/metamcp/session-scope";
 
 /**
  * The per-app route: `/metamcp/<endpoint>/app/<app>/mcp`.
@@ -29,18 +25,24 @@ export interface AppScopedRequest extends ApiKeyAuthenticatedRequest {
 }
 
 /**
- * The one answer for every `<app>` that does not resolve to a single ACTIVE
- * mount of this endpoint's namespace: unknown, a server mounted only in
- * another namespace, an INACTIVE mount, an ambiguous name, a segment that is
- * too long. It is the not-found an authenticated caller gets for an endpoint
- * that does not exist (`sendEndpointNotFound`), for the endpoint in the URL,
- * and it echoes nothing of `<app>`, so the cases cannot be told apart.
+ * The ONE answer, once the caller has authenticated, for every `<app>` that
+ * does not resolve to a single ACTIVE mount of this endpoint's namespace:
+ * unknown, mounted only in another namespace, an INACTIVE mount, an
+ * ambiguous name. Constant: fixed status and body, no timestamp, nothing of
+ * the request echoed, so those cases are byte-identical to each other.
+ *
+ * An endpoint that does not exist never reaches this: `lookupEndpoint` and
+ * `authenticateApiKey` answer it exactly as they do on the endpoint's own
+ * route (the anti-enumeration 401), because the per-app route runs the same
+ * chain unchanged.
  */
-export function sendAppNotFound(
-  req: express.Request,
-  res: express.Response,
-): void {
-  sendEndpointNotFound(res, String(req.params.endpoint_name ?? ""));
+export const APP_NOT_FOUND_BODY = Object.freeze({
+  error: "not_found",
+  message: "No such app on this endpoint.",
+});
+
+export function sendAppNotFound(res: express.Response): void {
+  res.status(404).json(APP_NOT_FOUND_BODY);
 }
 
 export function createResolveAppScope(
@@ -50,11 +52,11 @@ export function createResolveAppScope(
     const appName = req.params.app_name;
     if (appName === undefined) return next();
     const authReq = req as AppScopedRequest;
+    // No length limit of its own: server names have none in the schema
+    // (`^[a-zA-Z0-9_-]+$`, any length), and Node's request-header limit
+    // (16 KiB by default, request line included) already bounds the segment.
     if (typeof appName !== "string" || appName.length === 0) {
-      return sendAppNotFound(req, res);
-    }
-    if (appName.length > APP_SEGMENT_MAX_LENGTH) {
-      return sendAppNotFound(req, res);
+      return sendAppNotFound(res);
     }
     let serverUuid: string | undefined;
     try {
@@ -71,7 +73,7 @@ export function createResolveAppScope(
       logger.info(
         `Per-app request on endpoint ${authReq.endpointName} named no single active server; answering not found.`,
       );
-      return sendAppNotFound(req, res);
+      return sendAppNotFound(res);
     }
     authReq.appScope = { serverUuid };
     next();

@@ -122,6 +122,7 @@ import {
   GATEWAY_BOOT_ID,
   GATEWAY_CAPABILITY_HASH,
 } from "../../lib/metamcp/gateway-boot-id";
+import { hashAuthPrincipal } from "../../lib/metamcp/session-auth";
 import streamableHttpRouter, {
   publicSessionSweeper,
   recoverPersistedSession,
@@ -199,16 +200,6 @@ const persistedFor = (sessionId: string) =>
   h.persist.mock.calls
     .map((call) => call[0] as Record<string, unknown>)
     .find((row) => row.session_id === sessionId);
-
-/** The body of a not-found, without its clock reading. */
-async function notFoundBody(response: Response) {
-  const { timestamp, ...rest } = (await response.json()) as Record<
-    string,
-    unknown
-  >;
-  expect(typeof timestamp).toBe("string");
-  return { status: response.status, body: rest };
-}
 
 beforeAll(async () => {
   vi.mocked(lookupEndpoint).mockImplementation(((
@@ -311,7 +302,9 @@ describe("the per-app route runs behind the endpoint's own chain", () => {
     const sessionId = await openSession("/metamcp/ep-1/mcp");
     expect(h.resolveApp).not.toHaveBeenCalled();
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual({
+      scope: { v: 1, kind: "endpoint" },
+    });
   });
 });
 
@@ -329,37 +322,46 @@ describe("resolution", () => {
         { serverUuid: DESK_UUID },
       );
       expect(persistedFor(sessionId)?.init_params).toEqual({
-        scope: { v: 1, server: DESK_UUID },
+        scope: { v: 1, kind: "app", server: DESK_UUID },
       });
     },
   );
 
-  it("every app that does not resolve gets exactly the not-found of an unknown endpoint", async () => {
+  it("every app that does not resolve gets one constant 404, echoing nothing", async () => {
     const answers = [];
-    for (const app of ["nope", "mail-in-other-ns", "a".repeat(201)]) {
-      const response = await initialize(appPath("ep-1", app));
-      answers.push(await notFoundBody(response));
+    for (const [endpoint, app] of [
+      ["ep-1", "nope"],
+      ["ep-1", "mail-in-other-ns"],
+      ["ep-2", "desk"],
+    ]) {
+      const response = await initialize(appPath(endpoint, app));
+      answers.push({
+        status: response.status,
+        body: await response.text(),
+      });
     }
-    // An app on an endpoint whose namespace resolves nothing reads the same.
-    answers.push(await notFoundBody(await initialize(appPath("ep-2", "desk"))));
     expect(answers[0]).toEqual({
       status: 404,
-      body: {
-        error: "Endpoint not found",
-        message: "No endpoint found with name: ep-1",
-      },
+      body: JSON.stringify({
+        error: "not_found",
+        message: "No such app on this endpoint.",
+      }),
     });
     expect(answers[1]).toEqual(answers[0]);
     expect(answers[2]).toEqual(answers[0]);
-    expect(answers[3]).toEqual({
-      status: 404,
-      body: {
-        error: "Endpoint not found",
-        message: "No endpoint found with name: ep-2",
-      },
-    });
     expect(h.getServer).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it("has no length limit of its own: a long valid server name is looked up", async () => {
+    const long = "S".repeat(1000);
+    h.resolveApp.mockImplementation(async (_ns: string, app: string) =>
+      app === long ? DESK_UUID : undefined,
+    );
+    const sessionId = await openSession(appPath("ep-1", long));
+    expect(h.resolveApp).toHaveBeenCalledWith("ns-ep-1", long);
+    expect(h.getServer.mock.calls[0]?.[4]).toEqual({ serverUuid: DESK_UUID });
+    expect(sessionId).toBeTruthy();
   });
 
   it("a lookup failure is a 500, never a not-found", async () => {
@@ -407,12 +409,15 @@ describe("lazy recovery", () => {
     publicSessionSweeper.forget(sessionId);
   });
 
-  function storeRow(initParams: Record<string, unknown>) {
+  // The REAL principal of the presenting key, so the scope is the only thing
+  // that can refuse a row: a "recovered" in the positive cases proves the
+  // rest of the comparison passes.
+  function storeRow(initParams: unknown) {
     h.rows.set(sessionId, {
       session_id: sessionId,
       namespace_uuid: "ns-ep-1",
       endpoint_name: "ep-1",
-      auth_principal: "unused-by-these-tests",
+      auth_principal: hashAuthPrincipal(rawKey, "api_key"),
       auth_method: "api_key",
       init_params: initParams,
       created_at: new Date(),
@@ -433,32 +438,71 @@ describe("lazy recovery", () => {
       ...(scope !== undefined ? { appScope: scope } : {}),
     } as unknown as ApiKeyAuthenticatedRequest);
 
+  const APP_PIN = { scope: { v: 1, kind: "app", server: DESK_UUID } };
+
+  it("an app row recovers on its own app route, with its scope", async () => {
+    storeRow(APP_PIN);
+    expect((await recover({ serverUuid: DESK_UUID })).status).toBe("recovered");
+    expect(h.getServer.mock.calls[0]?.[4]).toEqual({ serverUuid: DESK_UUID });
+  });
+
+  it.each([
+    ["a legacy row (object, no scope key)", {}],
+    [
+      "a legacy row with a presentation pin",
+      { presentation: { v: 1, lean: false, omit: false } },
+    ],
+    ["a row with the endpoint marker", { scope: { v: 1, kind: "endpoint" } }],
+  ])("%s recovers on the endpoint route, unscoped", async (_label, params) => {
+    storeRow(params);
+    expect((await recover()).status).toBe("recovered");
+    expect(h.getServer.mock.calls[0]?.[4]).toBeUndefined();
+  });
+
   it("an app row is not recovered on the aggregate route", async () => {
-    storeRow({ scope: { v: 1, server: DESK_UUID } });
+    storeRow(APP_PIN);
     expect((await recover()).status).toBe("not_found");
     expect(h.getServer).not.toHaveBeenCalled();
   });
 
-  it("an aggregate row is not recovered on an app route", async () => {
-    storeRow({});
+  it.each([
+    ["a legacy row", {}],
+    ["an endpoint-marked row", { scope: { v: 1, kind: "endpoint" } }],
+  ])("%s is not recovered on an app route", async (_label, params) => {
+    storeRow(params);
     expect((await recover({ serverUuid: DESK_UUID })).status).toBe("not_found");
   });
 
   it("an app row is not recovered on another app's route", async () => {
-    storeRow({ scope: { v: 1, server: DESK_UUID } });
+    storeRow(APP_PIN);
     expect((await recover({ serverUuid: MAIL_UUID })).status).toBe("not_found");
   });
 
   it.each([
-    { v: 2, server: DESK_UUID },
-    { v: 1, server: "not-a-uuid" },
-    { v: 1, server: DESK_UUID, extra: true },
-    "desk",
-    null,
-  ])("an unreadable scope pin %j recovers on no route at all", async (pin) => {
-    storeRow({ scope: pin });
-    expect((await recover()).status).toBe("not_found");
-    expect((await recover({ serverUuid: DESK_UUID })).status).toBe("not_found");
-    expect(h.getServer).not.toHaveBeenCalled();
-  });
+    ["init_params JSON null", null],
+    ["init_params an array", [APP_PIN]],
+    ["init_params an empty array", []],
+    ["init_params a string", JSON.stringify(APP_PIN)],
+    ["init_params a number", 7],
+    ["scope null", { scope: null }],
+    [
+      "scope without kind (the earlier pin shape)",
+      { scope: { v: 1, server: DESK_UUID } },
+    ],
+    ["unknown version", { scope: { v: 2, kind: "app", server: DESK_UUID } }],
+    ["server not a uuid", { scope: { v: 1, kind: "app", server: "desk" } }],
+    ["extra field", { scope: { ...APP_PIN.scope, extra: true } }],
+    ["app pin without server", { scope: { v: 1, kind: "app" } }],
+    ["scope a string", { scope: "desk" }],
+  ])(
+    "an app session whose init_params became %s recovers on no route at all",
+    async (_label, params) => {
+      storeRow(params);
+      expect((await recover()).status).toBe("not_found");
+      expect((await recover({ serverUuid: DESK_UUID })).status).toBe(
+        "not_found",
+      );
+      expect(h.getServer).not.toHaveBeenCalled();
+    },
+  );
 });

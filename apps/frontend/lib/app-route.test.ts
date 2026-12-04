@@ -21,6 +21,17 @@ describe("appRouteUrl", () => {
 });
 
 describe("appSegmentFor", () => {
+  it("builds the address of a long valid server name with no alias, unshortened", () => {
+    // Server names have no length limit (`^[a-zA-Z0-9_-]+$`); nothing in the
+    // address truncates one, and the gateway resolves it at any length.
+    const name = `Long_Server-${"x".repeat(988)}`;
+    const segment = appSegmentFor({ name, app_alias: null });
+    expect(segment).toBe(name);
+    expect(appRouteUrl("https://gw.example.test/", "ep", segment)).toBe(
+      `https://gw.example.test/metamcp/ep/app/${name}/mcp`,
+    );
+  });
+
   it("prefers the alias and falls back to the name", () => {
     expect(appSegmentFor({ name: "Server", app_alias: "srv" })).toBe("srv");
     expect(appSegmentFor({ name: "Server", app_alias: null })).toBe("Server");

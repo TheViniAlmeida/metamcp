@@ -106,20 +106,23 @@ describe("matchPublicMcpResourcePath refuses everything else", () => {
 });
 
 describe("matchPublicMcpResourcePath and the per-app route", () => {
-  it("matches /metamcp/<name>/app/<app>/mcp as the per-app URL, named by the endpoint", () => {
+  it("maps /metamcp/<name>/app/<app>/mcp to the ENDPOINT's resource, not an app resource", () => {
     expect(
       matchPublicMcpResourcePath("/metamcp/claude-connector/app/gw-1/mcp"),
     ).toEqual({
-      path: "/metamcp/claude-connector/app/gw-1/mcp",
+      path: "/metamcp/claude-connector/mcp",
       name: "claude-connector",
       transport: "mcp",
     });
   });
 
-  it("keeps an app given by its server name, spelled as requested", () => {
-    expect(
-      matchPublicMcpResourcePath("/metamcp/ep/app/My%20Server/mcp")?.path,
-    ).toBe("/metamcp/ep/app/My%20Server/mcp");
+  it("gives every app of an endpoint the same resource as the endpoint's own route", () => {
+    const own = matchPublicMcpResourcePath("/metamcp/ep/mcp");
+    for (const app of ["gw", "My%20Server", "x".repeat(500)]) {
+      expect(matchPublicMcpResourcePath(`/metamcp/ep/app/${app}/mcp`)).toEqual(
+        own,
+      );
+    }
   });
 
   it.each([

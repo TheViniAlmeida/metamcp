@@ -133,6 +133,10 @@ import streamableHttpRouter, {
 } from "./streamable-http";
 
 const PROTOCOL_VERSION = "2025-06-18";
+// TEST-EDIT (SPEC, per-app route): every session now persists an explicit
+// scope marker beside its presentation pin (session-scope.ts); an endpoint
+// session's is this one.
+const ENDPOINT_SCOPE = { scope: { v: 1, kind: "endpoint" } };
 const SAVED_SWITCH = process.env.MCP_ENDPOINT_PRESENTATION;
 const SAVED_LEAN_SWITCH = process.env.MCP_LEAN_LISTING;
 const TITLE = "Presentation test title";
@@ -320,6 +324,7 @@ describe("a new session", () => {
     const persisted = persistedFor(sessionId);
     expect(persisted?.init_params).toEqual({
       presentation: { v: 1, lean: false, omit: true },
+      ...ENDPOINT_SCOPE,
     });
     expect(JSON.stringify(persisted)).not.toContain(TITLE);
     expect(JSON.stringify(persisted)).not.toContain(INSTRUCTIONS);
@@ -340,12 +345,12 @@ describe("a new session", () => {
     expect(everyLogLine()).not.toContain(INSTRUCTIONS);
   });
 
-  it("pin: an endpoint with no row gets the two-argument getServer call and persists {}", async () => {
+  it("pin: an endpoint with no row gets the two-argument getServer call and persists only the endpoint scope marker", async () => {
     const sessionId = await openSession("ep-1");
 
     expect(h.getServer).toHaveBeenCalledTimes(1);
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual(ENDPOINT_SCOPE);
   });
 
   it("pin: a stored row of defaults is the same as no row", async () => {
@@ -354,7 +359,7 @@ describe("a new session", () => {
     const sessionId = await openSession("ep-1");
 
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual(ENDPOINT_SCOPE);
   });
 
   it("a stored lean row is served as the ordinary listing while the lean switch is off: no presentation, no pin", async () => {
@@ -364,7 +369,7 @@ describe("a new session", () => {
     const sessionId = await openSession("ep-1");
 
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual(ENDPOINT_SCOPE);
   });
 
   it("a stored lean row is handed to the pool as a lean presentation and pinned as lean", async () => {
@@ -382,6 +387,7 @@ describe("a new session", () => {
     });
     expect(persistedFor(sessionId)?.init_params).toEqual({
       presentation: { v: 1, lean: true, omit: false },
+      ...ENDPOINT_SCOPE,
     });
     // Flags only, and the lean flag is one of them; the text is never logged.
     const line = infoLines().find((l) =>
@@ -411,6 +417,7 @@ describe("a new session", () => {
     });
     expect(persistedFor(sessionId)?.init_params).toEqual({
       presentation: { v: 1, lean: false, omit: true },
+      ...ENDPOINT_SCOPE,
     });
   });
 
@@ -420,7 +427,7 @@ describe("a new session", () => {
     const sessionId = await openSession("ep-1");
 
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual(ENDPOINT_SCOPE);
     expect(
       warnLines().filter((line) =>
         line.startsWith("Endpoint presentation could not be read"),
@@ -439,7 +446,7 @@ describe("a new session", () => {
 
     expect(h.findPresentation).not.toHaveBeenCalled();
     expect(h.getServer.mock.calls[0]).toEqual([sessionId, "ns-ep-1"]);
-    expect(persistedFor(sessionId)?.init_params).toEqual({});
+    expect(persistedFor(sessionId)?.init_params).toEqual(ENDPOINT_SCOPE);
   });
 
   it("settings follow the endpoint, not the namespace: two endpoints on different settings get different calls", async () => {

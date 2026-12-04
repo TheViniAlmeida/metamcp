@@ -27,13 +27,6 @@ export interface SessionScope {
 }
 
 /**
- * Longest `<app>` segment the route resolves. Server names have no length
- * limit in the schema; this only bounds the lookup a request can ask for. A
- * longer segment is answered with the same not-found as a miss.
- */
-export const APP_SEGMENT_MAX_LENGTH = 200;
-
-/**
  * Whether two scopes are the same: both absent, or both naming the same
  * server. A session opened on the aggregate route is never served on an app
  * route, a session opened for one app is never served on another, and the
@@ -96,20 +89,31 @@ export function aggregateToolName(prefix: string, scopedName: string): string {
 
 /**
  * What a session persists in `mcp_sessions.init_params` so lazy recovery
- * restores its scope. `{}` for an unscoped session, exactly what it persisted
- * before this module existed. Merged beside the presentation pin.
+ * restores its scope, merged beside the presentation pin. Every session this
+ * build creates carries an explicit marker:
+ *   - `{ scope: { v: 1, kind: "endpoint" } }` for a session on the endpoint's
+ *     own route;
+ *   - `{ scope: { v: 1, kind: "app", server } }` for a per-app session.
+ * The marker is what lets recovery tell a session that was opened on the
+ * endpoint's route from a per-app row whose pin is missing or damaged. A row
+ * with no `scope` key at all is a row written before this module existed,
+ * and every such row was an endpoint session.
  */
 export function scopeToInitParams(
   scope: SessionScope | undefined,
 ): Record<string, unknown> {
-  if (scope === undefined) return {};
-  return { scope: { v: 1, server: scope.serverUuid } };
+  if (scope === undefined) return { scope: { v: 1, kind: "endpoint" } };
+  return { scope: { v: 1, kind: "app", server: scope.serverUuid } };
 }
 
-const ScopePinSchema = z.strictObject({
-  v: z.literal(1),
-  server: z.string().uuid(),
-});
+const ScopePinSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ v: z.literal(1), kind: z.literal("endpoint") }),
+  z.strictObject({
+    v: z.literal(1),
+    kind: z.literal("app"),
+    server: z.string().uuid(),
+  }),
+]);
 
 /**
  * The scope a persisted session pinned.
@@ -118,17 +122,28 @@ const ScopePinSchema = z.strictObject({
  * read recovers the session as the default listing, which is the safe
  * direction for a presentation. Read the same way, an unreadable scope pin
  * would recover a session opened for ONE server as the whole namespace. So:
- *   - no `scope` key at all: `{ ok: true, scope: undefined }` (an unscoped
- *     session, every row written before this module existed);
- *   - a `scope` key that is exactly a version 1 pin: `{ ok: true, scope }`;
- *   - anything else under `scope`: `{ ok: false }`, and the caller refuses to
- *     recover the session (the client re-initializes).
+ *   - `init_params` that is not a plain JSON object (`null`, an array, a
+ *     string, a number): `{ ok: false }`. The column is written only as an
+ *     object, so anything else is damage, and damage is never read as "no
+ *     scope";
+ *   - an object with no own `scope` key: `{ ok: true, scope: undefined }`, a
+ *     legacy endpoint session (written before the marker existed);
+ *   - an exact version 1 `endpoint` marker: `{ ok: true, scope: undefined }`;
+ *   - an exact version 1 `app` pin: `{ ok: true, scope }`;
+ *   - anything else under `scope`: `{ ok: false }`.
+ * The caller refuses to recover on `{ ok: false }`, on every route, and the
+ * client re-initializes.
  */
 export function scopeFromInitParams(
   raw: unknown,
 ): { ok: true; scope: SessionScope | undefined } | { ok: false } {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { ok: true, scope: undefined };
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    Array.isArray(raw) ||
+    Object.getPrototypeOf(raw) !== Object.prototype
+  ) {
+    return { ok: false };
   }
   // Own property only: `scope` must not be read off a prototype.
   if (!Object.prototype.hasOwnProperty.call(raw, "scope")) {
@@ -136,5 +151,6 @@ export function scopeFromInitParams(
   }
   const pin = ScopePinSchema.safeParse((raw as Record<string, unknown>).scope);
   if (!pin.success) return { ok: false };
+  if (pin.data.kind === "endpoint") return { ok: true, scope: undefined };
   return { ok: true, scope: { serverUuid: pin.data.server.toLowerCase() } };
 }

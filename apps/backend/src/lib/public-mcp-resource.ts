@@ -80,8 +80,9 @@ function isPublicMcpTransport(value: string): value is PublicMcpTransport {
 /**
  * Match `path` (still percent-encoded, without a query string, as Express's
  * `req.path` and `req.baseUrl` give it) against exactly
- * `/metamcp/<name>/(mcp|sse|api)` or `/metamcp/<name>/app/<app>/mcp` (the per-app
- * route, see `matchAppResourcePath`). Returns null for anything else: an extra
+ * `/metamcp/<name>/(mcp|sse|api)`, or `/metamcp/<name>/app/<app>/mcp`, which
+ * maps to the endpoint's own `/metamcp/<name>/mcp` resource (see
+ * `matchAppResourcePath`). Returns null for anything else: an extra
  * segment, a trailing slash, an empty or doubled segment, another mount, a
  * transport in another case, a name outside the alphabet above, an encoding
  * that does not decode, or a name that decodes to a dot segment (`.`, `..`,
@@ -132,13 +133,19 @@ export function matchPublicMcpResourcePath(
 }
 
 /**
- * The per-app resource `/metamcp/<name>/app/<app>/mcp`: Streamable HTTP only,
- * `app` as a literal, and `<app>` held to the same closed alphabet and the
- * same dot-segment rule as the endpoint name. The resource is the per-app URL
- * itself (a strict client compares the advertised `resource` with the URL it
- * connected to), while the endpoint `name` decides, as for the endpoint's own
- * route, whether discovery is served. Whether `<app>` exists is never
- * consulted, so a guessed app and a real one get the same answer.
+ * The per-app address `/metamcp/<name>/app/<app>/mcp` is NOT a protected
+ * resource of its own: the resource is the endpoint, exactly as an API key is
+ * the endpoint's. An app path therefore maps to the ENDPOINT's Streamable
+ * HTTP resource, `/metamcp/<name>/mcp`, so a 401 on an app address points
+ * `resource_metadata` at the endpoint's document, discovery under the app
+ * suffix serves the endpoint's document, and a token issued for the endpoint
+ * is the token for its apps. No audience is added or checked (the gateway
+ * checks no token audience today on any route); a per-app audience is future
+ * work.
+ *
+ * `app` is a literal and `<app>` is held to the same closed alphabet and
+ * dot-segment rule as the endpoint name, so a junk suffix still matches
+ * nothing. Whether `<app>` exists is never consulted.
  */
 function matchAppResourcePath(
   segments: string[],
@@ -168,7 +175,7 @@ function matchAppResourcePath(
     return null;
   }
   return {
-    path: `${PUBLIC_MCP_MOUNT}/${rawName}/app/${rawApp}/mcp`,
+    path: `${PUBLIC_MCP_MOUNT}/${rawName}/mcp`,
     name,
     transport: "mcp",
   };

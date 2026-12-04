@@ -60,38 +60,57 @@ describe("scopesMatch", () => {
 });
 
 describe("the scope pin", () => {
-  it("an unscoped session pins nothing", () => {
-    expect(scopeToInitParams(undefined)).toEqual({});
+  it("an endpoint session pins an explicit endpoint marker", () => {
+    expect(scopeToInitParams(undefined)).toEqual({
+      scope: { v: 1, kind: "endpoint" },
+    });
+    expect(scopeFromInitParams(scopeToInitParams(undefined))).toEqual({
+      ok: true,
+      scope: undefined,
+    });
   });
 
-  it("round-trips a scope", () => {
+  it("round-trips an app scope", () => {
     const params = scopeToInitParams({ serverUuid: DESK });
-    expect(params).toEqual({ scope: { v: 1, server: DESK } });
+    expect(params).toEqual({ scope: { v: 1, kind: "app", server: DESK } });
     expect(scopeFromInitParams(params)).toEqual({
       ok: true,
       scope: { serverUuid: DESK },
     });
   });
 
-  it.each([{}, null, [], "x", { presentation: { v: 1 } }])(
-    "reads %j, with no scope key, as an unscoped session",
+  it.each([{}, { presentation: { v: 1, lean: false, omit: true } }])(
+    "reads a legacy object with no scope key, %j, as an endpoint session",
     (raw) => {
       expect(scopeFromInitParams(raw)).toEqual({ ok: true, scope: undefined });
     },
   );
 
+  it.each([null, undefined, [], [{ scope: null }], "x", "{}", 0, true])(
+    "fails closed on init_params that is not a plain object: %j",
+    (raw) => {
+      expect(scopeFromInitParams(raw)).toEqual({ ok: false });
+    },
+  );
+
   it.each([
     { scope: null },
-    { scope: { v: 2, server: DESK } },
-    { scope: { v: 1, server: "desk" } },
-    { scope: { v: 1, server: DESK, extra: 1 } },
+    { scope: {} },
+    { scope: { v: 1 } },
+    { scope: { v: 1, server: DESK } },
+    { scope: { v: 2, kind: "app", server: DESK } },
+    { scope: { v: 1, kind: "app" } },
+    { scope: { v: 1, kind: "app", server: "desk" } },
+    { scope: { v: 1, kind: "app", server: DESK, extra: 1 } },
+    { scope: { v: 1, kind: "endpoint", server: DESK } },
+    { scope: { v: 1, kind: "other" } },
     { scope: DESK },
   ])("fails closed on an unreadable pin %j", (raw) => {
     expect(scopeFromInitParams(raw)).toEqual({ ok: false });
   });
 
-  it("does not read a scope off the prototype", () => {
-    const raw = Object.create({ scope: { v: 1, server: DESK } });
-    expect(scopeFromInitParams(raw)).toEqual({ ok: true, scope: undefined });
+  it("fails closed on an object with a foreign prototype, and never reads scope off one", () => {
+    const raw = Object.create({ scope: { v: 1, kind: "app", server: DESK } });
+    expect(scopeFromInitParams(raw)).toEqual({ ok: false });
   });
 });

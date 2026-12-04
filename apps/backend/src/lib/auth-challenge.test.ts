@@ -167,6 +167,29 @@ describe("MCP OAuth WWW-Authenticate resource metadata", () => {
   });
 });
 
+describe("the per-app address challenges for the ENDPOINT's resource", () => {
+  it("points resource_metadata at the endpoint's own document, identical to the endpoint route", () => {
+    process.env.APP_URL = "https://mcp.example.test/";
+    const onApp = run(
+      makeRequest("/gpt-personal/app/gw-1/mcp"),
+      sendAuthenticationRequiredChallenge,
+    );
+    const onEndpoint = run(
+      makeRequest("/gpt-personal/mcp"),
+      sendAuthenticationRequiredChallenge,
+    );
+    const expected =
+      "https://mcp.example.test/.well-known/oauth-protected-resource" +
+      "/metamcp/gpt-personal/mcp";
+    expect(onApp.body?.resource_metadata).toBe(expected);
+    expect(onApp.headers["WWW-Authenticate"]).toContain(
+      `resource_metadata="${expected}"`,
+    );
+    expect(onApp.headers["WWW-Authenticate"]).not.toContain("/app/");
+    expect(comparable(onApp)).toEqual(comparable(onEndpoint));
+  });
+});
+
 describe("a request path is scoped only when it is exactly a public MCP resource", () => {
   it.each([
     ["a suffix after the transport", "/gpt-personal/mcp/extra"],
