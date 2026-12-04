@@ -45,7 +45,15 @@ export const NONCE_HEADER = "x-nonce";
  *
  * connect-src is `'self'`: every fetch, tRPC call and MCP inspector transport
  * goes to this same origin (the MCP proxy is reached at the app's own URL, not
- * the backend host directly). frame-ancestors and frame-src are `'none'`: the
+ * the backend host directly). The one exception is the Inspector's browser
+ * OAuth flow against an upstream server, which talks to that server's
+ * authorization server cross-origin at both ends: the SDK's `auth()` fetches
+ * metadata and registers a client before it redirects, and the callback
+ * exchanges the code. Both ends run on their own /fe-oauth documents
+ * (lib/oauth-start, lib/oauth-callback) and only those get `https:`. A policy
+ * belongs to the loaded document and survives client-side navigation, so the
+ * flow is moved to those documents rather than widening the pages that start
+ * it. frame-ancestors and frame-src are `'none'`: the
  * app frames nothing and must not be framed. base-uri is `'self'`, object-src
  * is `'none'`.
  *
@@ -74,8 +82,9 @@ export interface ContentSecurityPolicyOptions {
   formActionSources?: readonly string[];
   /**
    * Extra `connect-src` sources beyond `'self'`. Only the Inspector's OAuth
-   * callback document passes any (`https:`): its token exchange is a browser
-   * fetch to the upstream server's own authorization server, which is on
+   * documents pass any (`https:`): /fe-oauth/start (metadata discovery and
+   * client registration) and /fe-oauth/callback (token exchange) are browser
+   * fetches to the upstream server's own authorization server, which is on
    * another origin by definition. Script, frame, base and form directives stay
    * exactly as strict there; every other document keeps `connect-src 'self'`.
    */

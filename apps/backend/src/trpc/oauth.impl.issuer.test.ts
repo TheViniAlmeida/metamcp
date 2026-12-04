@@ -232,3 +232,30 @@ describe("oauth.get / oauth.upsert apply the public-or-owned server rule", () =>
     }
   });
 });
+
+/**
+ * The Inspector's strict OAuth provider (apps/frontend/lib/oauth-provider)
+ * treats only `code: "NOT_FOUND"` as "no session stored yet"; every other
+ * unsuccessful reply is a refusal. So the code is set for a readable server
+ * with no row, and never for a refused or missing server.
+ */
+describe("oauth.get marks a missing session with a code", () => {
+  it("answers NOT_FOUND for a readable server with no stored session", async () => {
+    const fetched = await caller.get({ mcp_server_uuid: SERVER_UUID });
+    expect(fetched).toMatchObject({ success: false, code: "NOT_FOUND" });
+  });
+
+  it.each([
+    ["a missing server", "dddddddd-4444-4444-8444-dddddddddddd", null],
+    [
+      "another owner's private server",
+      "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+      "admin-2",
+    ],
+  ])("does not mark %s", async (_, uuid, owner) => {
+    if (owner) servers.set(uuid, { uuid, user_id: owner });
+    const fetched = await caller.get({ mcp_server_uuid: uuid });
+    expect(fetched.success).toBe(false);
+    expect(fetched).not.toHaveProperty("code");
+  });
+});

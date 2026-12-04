@@ -241,7 +241,9 @@ export const GetOAuthSessionRequestSchema = z.object({
   mcp_server_uuid: z.string().uuid(),
 });
 
-// Get OAuth Session Response
+// Get OAuth Session Response. A failure carries `code: "NOT_FOUND"` only when
+// the server is readable and simply has no stored session yet, so a caller can
+// tell "nothing stored" from a refusal without matching the message text.
 export const GetOAuthSessionResponseSchema = z.union([
   z.object({
     success: z.literal(true),
@@ -251,6 +253,7 @@ export const GetOAuthSessionResponseSchema = z.union([
   z.object({
     success: z.literal(false),
     message: z.string(),
+    code: z.literal("NOT_FOUND").optional(),
   }),
 ]);
 

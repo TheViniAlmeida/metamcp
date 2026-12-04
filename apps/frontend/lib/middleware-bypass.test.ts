@@ -51,6 +51,7 @@ const TABLE: ReadonlyArray<readonly [string, boolean]> = [
   // gives it the CSP) but is neither locale-redirected nor sign-in gated, see
   // the middleware body tests below.
   ["/fe-oauth/callback", false],
+  ["/fe-oauth/start", false],
   ["/fe-oauth", false],
   // Other real sidebar pages that must not be swallowed by a shared prefix.
   ["/api-keys", false],
@@ -244,6 +245,66 @@ describe("the middleware body", () => {
     expect(
       response.headers.get("x-middleware-request-content-security-policy"),
     ).toBe(csp);
+  });
+
+  const directives = (csp: string | null) =>
+    new Map(
+      (csp ?? "")
+        .split(";")
+        .map((d) => d.trim())
+        .filter(Boolean)
+        .map((d) => [d.split(" ")[0] ?? "", d] as const),
+    );
+  const nonceFree = (m: Map<string, string>) =>
+    [...m]
+      .filter(([k]) => k !== "connect-src")
+      .map(([, v]) => v.replace(/'nonce-[^']+'/, "'nonce-X'"));
+
+  // Both ends of the Inspector's upstream OAuth flow run on /fe-oauth
+  // documents (lib/oauth-start, lib/oauth-callback): only they may reach the
+  // upstream's authorization server, and nothing else in their policy differs.
+  it.each(["/fe-oauth/start", "/fe-oauth/callback?code=abc&state=s"])(
+    "lets %s connect to https origins, with no locale redirect, no session check and nothing else changed",
+    async (url) => {
+      const response = await run(url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("location")).toBeNull();
+      expect(session.calls).toBe(0);
+      const widened = directives(
+        response.headers.get("content-security-policy"),
+      );
+      expect(widened.get("connect-src")).toBe("connect-src 'self' https:");
+
+      session.value = { user: { id: "u1" } };
+      const plain = directives(
+        (await run("/en/settings", "better-auth.session_token=x")).headers.get(
+          "content-security-policy",
+        ),
+      );
+      expect(nonceFree(widened)).toEqual(nonceFree(plain));
+    },
+  );
+
+  // The pages that hit the 401 hand the flow to /fe-oauth/start; they are not
+  // widened themselves (a policy is the loaded document's, and these pages are
+  // reached by client-side navigation).
+  it.each([
+    "/en/mcp-servers/3f1c2d4e-0000-4000-8000-000000000001",
+    "/en/mcp-servers/abc/extra",
+    "/en/mcp-servers",
+    "/en/mcp-inspector",
+    "/en/mcp-inspector/sub",
+    "/en/namespaces/x",
+    "/en/settings",
+  ])("keeps connect-src 'self' on %s", async (url) => {
+    session.value = { user: { id: "u1" } };
+    const response = await run(url, "better-auth.session_token=x");
+    expect(response.status).toBe(200);
+    expect(
+      directives(response.headers.get("content-security-policy")).get(
+        "connect-src",
+      ),
+    ).toBe("connect-src 'self'");
   });
 
   it("mints a different nonce for each request", async () => {

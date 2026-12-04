@@ -522,69 +522,90 @@ describe("the connection hook's attempts", () => {
     },
   );
 
-  it("blocks hook-managed sign-in that becomes stale during authorization", async () => {
-    const net = network();
-    const handshake = gate();
-    net.connectGates.push(handshake);
-    const signingIn = gate();
-    vi.mocked(auth).mockImplementation(async (provider) => {
-      await signingIn.promise;
-      await provider.saveCodeVerifier("stale-verifier");
-      await provider.redirectToAuthorization(
-        new URL("https://login.example.test/authorize"),
+  // The hook does not run the SDK's auth() on a 401: discovery and client
+  // registration are cross-origin fetches only the /fe-oauth documents allow,
+  // so it records the attempt and loads /fe-oauth/start (lib/oauth-start).
+  describe("on a handshake 401", () => {
+    function browser() {
+      const stored = new Map<string, string>();
+      vi.stubGlobal("sessionStorage", {
+        setItem: (key: string, value: string) => stored.set(key, value),
+        getItem: (key: string) => stored.get(key) ?? null,
+        removeItem: (key: string) => stored.delete(key),
+      });
+      const assign = vi.fn();
+      vi.stubGlobal("window", {
+        ...window,
+        location: {
+          href: "https://gateway.example.test/en/mcp-servers/x?tab=tools",
+          pathname: "/en/mcp-servers/x",
+          search: "?tab=tools",
+          assign,
+        },
+      });
+      return { stored, assign };
+    }
+
+    it("hands the attempt to /fe-oauth/start and does not call auth() on the page", async () => {
+      const { stored, assign } = browser();
+      const net = network();
+      const first = gate();
+      net.connectGates.push(first);
+      const hook = await mounted(TARGET_A);
+
+      const started = await hook.start(() => hook.current.connect());
+      await hook.complete(started, () =>
+        first.fail(new Error("401 Unauthorized")),
       );
-      return "REDIRECT";
-    });
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    vi.stubGlobal("window", {
-      ...window,
-      location: { href: "https://gateway.example.test/inspector" },
-    });
-    const hook = await mounted(TARGET_A);
-    const pending = await hook.start(() => hook.current.connect());
-    await hook.run(async () => {
-      handshake.fail(new Error("401 Unauthorized"));
-      await settle();
-    });
-    expect(auth).toHaveBeenCalledOnce();
-    await hook.render(TARGET_B);
-    await hook.run(() => hook.current.connect());
-    await hook.complete(pending, signingIn.open);
 
-    expect(saveVerifier).not.toHaveBeenCalled();
-    expect(redirectAuth).not.toHaveBeenCalled();
-    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    expect(hook.current.connectionStatus).toBe("connected");
-    await hook.unmount();
-  });
-
-  it("still retries once after a sign-in and keeps the failed attempt's log", async () => {
-    const net = network();
-    const first = gate();
-    net.connectGates.push(first);
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
+      expect(auth).not.toHaveBeenCalled();
+      expect(assign).toHaveBeenCalledExactlyOnceWith("/fe-oauth/start");
+      expect(JSON.parse(stored.get("mcp_oauth_start") ?? "null")).toEqual({
+        serverUrl: TARGET_A.url,
+        mcpServerUuid: SERVER,
+        returnTo: "/en/mcp-servers/x?tab=tools",
+      });
+      expect(stored.get("mcp_server_url")).toBe(TARGET_A.url);
+      expect(stored.get("mcp_server_uuid")).toBe(SERVER);
+      expect(net.attempts).toHaveLength(1);
+      expect(hook.current.connectionStatus).toBe("disconnected");
     });
-    vi.mocked(auth).mockResolvedValue("AUTHORIZED");
-    const hook = await mounted(TARGET_A);
 
-    const started = await hook.start(() => hook.current.connect());
-    const logOfFirst = hook.current.rpcTraffic;
-    await hook.complete(started, () =>
-      first.fail(new Error("401 Unauthorized")),
-    );
+    it("does not go back to the start page after it came back authorized", async () => {
+      const { stored, assign } = browser();
+      stored.set("mcp_oauth_authorized_return", SERVER);
+      const net = network();
+      const first = gate();
+      net.connectGates.push(first);
+      const hook = await mounted(TARGET_A);
 
-    expect(auth).toHaveBeenCalledTimes(1);
-    expect(net.attempts).toHaveLength(2);
-    expect(hook.current.connectionStatus).toBe("connected");
-    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    expect(hook.current.rpcTraffic).toBe(logOfFirst);
+      const started = await hook.start(() => hook.current.connect());
+      await hook.complete(started, () =>
+        first.fail(new Error("401 Unauthorized")),
+      );
+
+      expect(assign).not.toHaveBeenCalled();
+      expect(stored.has("mcp_oauth_authorized_return")).toBe(false);
+      expect(hook.current.connectionStatus).toBe("error");
+    });
+
+    it("does not navigate for a superseded attempt", async () => {
+      const { assign } = browser();
+      const net = network();
+      const first = gate();
+      net.connectGates.push(first);
+      const hook = await mounted(TARGET_A);
+
+      const slow = await hook.start(() => hook.current.connect());
+      await hook.render(TARGET_B);
+      await hook.run(() => hook.current.connect());
+      await hook.complete(slow, () =>
+        first.fail(new Error("401 Unauthorized")),
+      );
+
+      expect(assign).not.toHaveBeenCalled();
+      expect(hook.current.connectionStatus).toBe("connected");
+    });
   });
 
   // The proxy relays a Streamable HTTP backend's 401 with its status in the
@@ -1003,37 +1024,6 @@ describe("the connection hook's attempts", () => {
     );
     expect(hook.current.connectionStatus).toBe("disconnected");
     await hook.unmount();
-  });
-
-  it("keeps the sign-in verifier on unmount and ignores a late authorization result", async () => {
-    const net = network();
-    const handshake = gate();
-    net.connectGates.push(handshake);
-    const signingIn = gate();
-    vi.mocked(auth).mockImplementation(async () => {
-      await signingIn.promise;
-      return "AUTHORIZED";
-    });
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    const hook = await mounted(TARGET_A);
-    const pending = await hook.start(() => hook.current.connect());
-    await hook.run(async () => {
-      handshake.fail(new Error("401 Unauthorized"));
-      await settle();
-    });
-    expect(auth).toHaveBeenCalledOnce();
-
-    // OAuth can navigate away while connect() is still awaiting auth().
-    // Clearing credentials here would delete the callback's code verifier.
-    await hook.unmount();
-    expect(clearAuth).not.toHaveBeenCalled();
-    await hook.complete(pending, signingIn.open);
-    expect(net.attempts).toHaveLength(1);
-    expect(net.closed).toEqual([net.attempts[0]?.client]);
   });
 
   it("leaves connecting after an unload cancels a pending handshake", async () => {

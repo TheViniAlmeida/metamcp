@@ -1,7 +1,3 @@
-import {
-  auth,
-  type OAuthClientProvider,
-} from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   SSEClientTransport,
@@ -67,6 +63,11 @@ import {
   createAuthProvider,
   scopeAuthProviderToAttempt,
 } from "../lib/oauth-provider";
+import {
+  consumeAuthorizedReturn,
+  OAUTH_START_PATH,
+  savePendingOAuthStart,
+} from "../lib/oauth-start";
 import { trpc } from "../lib/trpc";
 
 interface UseConnectionOptions {
@@ -371,18 +372,29 @@ export function useConnection({
     );
   });
 
+  // On an upstream 401 the OAuth flow is started on its own document,
+  // /fe-oauth/start (lib/oauth-start), not here. The SDK's `auth()` fetches the
+  // upstream's metadata and registers a client from the browser before it
+  // redirects, all cross-origin, and only the /fe-oauth documents allow that
+  // (connect-src, lib/security-headers). A page reached by client-side
+  // navigation keeps the policy of the document it was loaded as, so widening
+  // the policy of this page by route would not hold; a full document load does.
+  // Returns true when it navigated.
   const handleAuthError = useMemoizedFn(
-    async (error: unknown, attemptAuthProvider: OAuthClientProvider) => {
-      if (is401Error(error)) {
-        sessionStorage.setItem(SESSION_KEYS.SERVER_URL, url || "");
-        sessionStorage.setItem(SESSION_KEYS.MCP_SERVER_UUID, mcpServerUuid);
-
-        const result = await auth(attemptAuthProvider, {
-          serverUrl: url || "",
-        });
-        return result === "AUTHORIZED";
-      }
-      return false;
+    (error: unknown, isCurrent: () => boolean): boolean => {
+      if (!is401Error(error) || !isCurrent()) return false;
+      // Authorized on /fe-oauth/start and still refused: going back would
+      // loop between this page and the start page.
+      if (consumeAuthorizedReturn(mcpServerUuid)) return false;
+      sessionStorage.setItem(SESSION_KEYS.SERVER_URL, url || "");
+      sessionStorage.setItem(SESSION_KEYS.MCP_SERVER_UUID, mcpServerUuid);
+      savePendingOAuthStart({
+        serverUrl: url || "",
+        mcpServerUuid,
+        returnTo: window.location.pathname + window.location.search,
+      });
+      window.location.assign(OAUTH_START_PATH);
+      return true;
     },
   );
 
@@ -754,6 +766,8 @@ export function useConnection({
             return;
           }
           published = true;
+          // Connected: a sign-in that came back authorized is spent.
+          consumeAuthorizedReturn(mcpServerUuid);
 
           // The tap decorates this same object, so it is still the transport.
           activeConnectionRef.current = { client, transport: created };
@@ -799,18 +813,8 @@ export function useConnection({
             return;
           }
 
-          const shouldRetry = await handleAuthError(error, attemptAuthProvider);
-          // Superseded while signing in: no retry, which would also reuse the
-          // newer attempt's traffic log (see reuseOrCreateStore).
-          if (!isCurrent()) {
-            await abandon();
-            return;
-          }
-          if (shouldRetry) {
-            return connect(undefined, retryCount + 1);
-          }
-          if (is401Error(error)) {
-            // Don't set error state if we're about to redirect for auth, but
+          if (handleAuthError(error, isCurrent)) {
+            // Don't set error state while the page navigates to sign in, but
             // do leave "connecting": nothing is connecting any more.
             setConnectionStatus("disconnected");
             return;
