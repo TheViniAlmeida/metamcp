@@ -629,30 +629,36 @@ describe("the connection hook's attempts", () => {
       net.connectGates.push(first);
       vi.stubGlobal("sessionStorage", {
         setItem: vi.fn(),
-        getItem: vi.fn(),
+        getItem: vi.fn(() => null),
         removeItem: vi.fn(),
       });
-      vi.mocked(auth).mockResolvedValue("AUTHORIZED");
+      const assign = vi.fn();
+      vi.stubGlobal("window", {
+        ...window,
+        location: { pathname: "/en/mcp-servers/x", search: "", assign },
+      });
       const hook = await mounted({
         ...TARGET_A,
         transportType: "STREAMABLE_HTTP",
       });
       const started = await hook.start(() => hook.current.connect());
       await hook.complete(started, () => first.fail(error));
-      return { net, hook };
+      return { net, hook, assign };
     }
 
     it("starts the sign-in flow on a relayed 401 whose message has no status", async () => {
-      const { net, hook } = await failFirstAttemptWith(relayed(401));
+      const { net, hook, assign } = await failFirstAttemptWith(relayed(401));
 
-      expect(auth).toHaveBeenCalledTimes(1);
-      expect(net.attempts).toHaveLength(2);
-      expect(hook.current.connectionStatus).toBe("connected");
+      expect(assign).toHaveBeenCalledExactlyOnceWith("/fe-oauth/start");
+      expect(auth).not.toHaveBeenCalled();
+      expect(net.attempts).toHaveLength(1);
+      expect(hook.current.connectionStatus).toBe("disconnected");
     });
 
     it("does not start the sign-in flow on another relayed status", async () => {
-      const { net, hook } = await failFirstAttemptWith(relayed(503));
+      const { net, hook, assign } = await failFirstAttemptWith(relayed(503));
 
+      expect(assign).not.toHaveBeenCalled();
       expect(auth).not.toHaveBeenCalled();
       expect(net.attempts).toHaveLength(1);
       expect(hook.current.connectionStatus).toBe("error");
