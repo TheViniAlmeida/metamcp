@@ -406,6 +406,10 @@ export const namespaceServerMappingsTable = pgTable(
     status: mcpServerStatusEnum("status")
       .notNull()
       .default(McpServerStatusEnum.enum.ACTIVE),
+    // Optional URL-safe name of this mount for the per-app route
+    // `/metamcp/<endpoint>/app/<app>/mcp` (migration 0049). Per mount, not per
+    // server: one server can carry different aliases in different namespaces.
+    app_alias: text("app_alias"),
     created_at: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -421,6 +425,16 @@ export const namespaceServerMappingsTable = pgTable(
     unique("namespace_server_mappings_unique_idx").on(
       table.namespace_uuid,
       table.mcp_server_uuid,
+    ),
+    // Mirrored from migration 0049 so a fresh `drizzle-kit generate` re-adds
+    // nothing.
+    unique("namespace_server_mappings_app_alias_unique_idx").on(
+      table.namespace_uuid,
+      table.app_alias,
+    ),
+    check(
+      "namespace_server_mappings_app_alias_format_check",
+      sql`${table.app_alias} IS NULL OR ${table.app_alias} ~ '^[a-z0-9][a-z0-9-]{0,62}$'`,
     ),
   ],
 );
