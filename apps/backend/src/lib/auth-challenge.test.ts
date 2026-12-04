@@ -167,26 +167,22 @@ describe("MCP OAuth WWW-Authenticate resource metadata", () => {
   });
 });
 
-describe("the per-app address challenges for the ENDPOINT's resource", () => {
-  it("points resource_metadata at the endpoint's own document, identical to the endpoint route", () => {
+describe("the per-app address challenges for its own URL", () => {
+  it("points resource_metadata at the per-app document, the prefix-matching one a standard client accepts", () => {
     process.env.APP_URL = "https://mcp.example.test/";
     const onApp = run(
       makeRequest("/gpt-personal/app/gw-1/mcp"),
       sendAuthenticationRequiredChallenge,
     );
-    const onEndpoint = run(
-      makeRequest("/gpt-personal/mcp"),
-      sendAuthenticationRequiredChallenge,
-    );
     const expected =
       "https://mcp.example.test/.well-known/oauth-protected-resource" +
-      "/metamcp/gpt-personal/mcp";
+      "/metamcp/gpt-personal/app/gw-1/mcp";
+    expect(onApp.statusCode).toBe(401);
     expect(onApp.body?.resource_metadata).toBe(expected);
     expect(onApp.headers["WWW-Authenticate"]).toContain(
       `resource_metadata="${expected}"`,
     );
-    expect(onApp.headers["WWW-Authenticate"]).not.toContain("/app/");
-    expect(comparable(onApp)).toEqual(comparable(onEndpoint));
+    expect(onApp.headers["WWW-Authenticate"]).toMatch(WELL_FORMED_CHALLENGE);
   });
 });
 

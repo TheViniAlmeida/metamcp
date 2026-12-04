@@ -306,8 +306,8 @@ describe("discovery IS served where OAuth is in use", () => {
 // Refused
 // ---------------------------------------------------------------------------
 
-describe("discovery under a per-app suffix serves the ENDPOINT's resource", () => {
-  it("answers the protected-resource document for /metamcp/<endpoint>/app/<app>/mcp with the endpoint's resource", async () => {
+describe("discovery under a per-app suffix", () => {
+  it("serves the per-app URL as the resource, with the endpoint's authorization server", async () => {
     const onApp = await dispatch(
       `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/app/gw-1/mcp`,
     );
@@ -315,11 +315,18 @@ describe("discovery under a per-app suffix serves the ENDPOINT's resource", () =
       `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/mcp`,
     );
     expect(onApp.statusCode).toBe(200);
-    expect(onApp.body).toEqual(onEndpoint.body);
     expect((onApp.body as { resource: string }).resource).toBe(
-      `https://mcp.example.test/metamcp/${OAUTH_ENDPOINT}/mcp`,
+      `https://mcp.example.test/metamcp/${OAUTH_ENDPOINT}/app/gw-1/mcp`,
     );
-    expect(JSON.stringify(onApp.body)).not.toContain("/app/");
+    const { resource: _a, ...appRest } = onApp.body as Record<string, unknown>;
+    const { resource: _e, ...endpointRest } = onEndpoint.body as Record<
+      string,
+      unknown
+    >;
+    expect(appRest).toEqual(endpointRest);
+    expect(endpointsRepositoryMock.findByName).toHaveBeenCalledWith(
+      OAUTH_ENDPOINT,
+    );
   });
 
   it("is gated by the endpoint, like the endpoint's own suffix", async () => {

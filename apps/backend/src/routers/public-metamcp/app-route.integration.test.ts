@@ -249,16 +249,43 @@ describeIfDb("the per-app route through the real chain", () => {
     expect(getServer).not.toHaveBeenCalled();
   });
 
-  it("answers an endpoint that does not exist exactly as the endpoint's own route does", async () => {
+  it("answers an endpoint that does not exist as the endpoint's own route does, naming its own URL as the resource", async () => {
+    // The only difference allowed is the resource the challenge names: each
+    // address names itself (public-mcp-resource.ts), so a standard client
+    // accepts it. Status, body shape and every other header are the same.
     const missing = `${RUN}-missing`;
+    const sameExceptResource = (
+      onApp: Awaited<ReturnType<typeof initialize>>,
+      onEndpoint: Awaited<ReturnType<typeof initialize>>,
+    ) => {
+      const appResource = `/metamcp/${missing}/app/anything/mcp`;
+      const endpointResource = `/metamcp/${missing}/mcp`;
+      expect(onApp.body).toContain(appResource);
+      expect(onApp.headers["www-authenticate"] ?? "").toContain(
+        onEndpoint.headers["www-authenticate"] === undefined ? "" : appResource,
+      );
+      // content-length follows the longer path, so it is compared through
+      // the body it measures.
+      const normalize = (answer: typeof onApp) => {
+        const { "content-length": _length, ...headers } = answer.headers;
+        return JSON.parse(
+          JSON.stringify({ ...answer, headers, etag: null })
+            .split(appResource)
+            .join(endpointResource),
+        );
+      };
+      expect(normalize(onApp)).toEqual(normalize(onEndpoint));
+    };
+
     const onApp = await initialize(appPath(missing, "anything"), ids.keyA);
     const onEndpoint = await initialize(`/metamcp/${missing}/mcp`, ids.keyA);
     expect(onApp.status).toBe(401);
-    expect({ ...onApp, etag: null }).toEqual({ ...onEndpoint, etag: null });
+    sameExceptResource(onApp, onEndpoint);
 
-    const anonApp = await initialize(appPath(missing, "anything"));
-    const anonEndpoint = await initialize(`/metamcp/${missing}/mcp`);
-    expect({ ...anonApp, etag: null }).toEqual({ ...anonEndpoint, etag: null });
+    sameExceptResource(
+      await initialize(appPath(missing, "anything")),
+      await initialize(`/metamcp/${missing}/mcp`),
+    );
   });
 
   it("refuses a key scoped to another endpoint before any app lookup, as the endpoint route does", async () => {

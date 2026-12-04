@@ -13,6 +13,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -145,6 +146,7 @@ vi.mock("./tool-call-warmup", () => ({
 import { clearFilterCache } from "./metamcp-middleware/filter-tools.functional";
 import { clearOverrideCache } from "./metamcp-middleware/tool-overrides.functional";
 import { createServer } from "./metamcp-proxy";
+import { notifyNamespaceMountChange } from "./namespace-mount-events";
 import type { SessionScope } from "./session-scope";
 
 /** The audit row the recorder receives (the recorder type is not exported). */
@@ -191,6 +193,7 @@ async function backend(
 }
 
 const cleanups: Array<() => Promise<unknown>> = [];
+const backends: Record<string, ConnectedClient> = {};
 
 async function connect(
   sessionId: string,
@@ -244,6 +247,8 @@ beforeEach(async () => {
   queries.length = 0;
   const desk = await backend("desk", ["read", "write"]);
   const mail = await backend("mail", ["send"]);
+  backends.desk = desk;
+  backends.mail = mail;
   getSessionMock.mockReset();
   getSessionMock.mockImplementation(async (_sid: string, uuid: string) =>
     uuid === DESK.uuid ? desk : uuid === MAIL.uuid ? mail : undefined,
@@ -415,5 +420,54 @@ describe("tools/call", () => {
     expect((await client.listTools()).tools).toEqual([]);
     expect(await call(client, "read")).toMatch(/^thrown:.*Unknown tool/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("notifications/tools/list_changed", () => {
+  /** A consumer that counts the list_changed notifications it receives. */
+  async function listening(sessionId: string, scope?: SessionScope) {
+    const client = await connect(sessionId, scope);
+    const seen = { count: 0 };
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      seen.count += 1;
+    });
+    // A listing attaches the backend subscribers, as a real client's does.
+    await client.listTools();
+    return seen;
+  }
+
+  // Lets queued notifications cross both in-memory links.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  const SCOPE_MAIL: SessionScope = { serverUuid: MAIL.uuid };
+
+  it("a mount change of one server reaches its own app session and the aggregate, not another app's", async () => {
+    const appDesk = await listening("lc-mount-desk", SCOPE_DESK);
+    const appMail = await listening("lc-mount-mail", SCOPE_MAIL);
+    const aggregate = await listening("lc-mount-agg");
+
+    notifyNamespaceMountChange(NS, MAIL.uuid);
+    await settle();
+
+    expect(appMail.count).toBe(1);
+    expect(aggregate.count).toBe(1);
+    expect(appDesk.count).toBe(0);
+  });
+
+  it("a backend's own list_changed reaches its app session and the aggregate, not another app's", async () => {
+    const appDesk = await listening("lc-backend-desk", SCOPE_DESK);
+    const appMail = await listening("lc-backend-mail", SCOPE_MAIL);
+    const aggregate = await listening("lc-backend-agg");
+
+    // The pooled client's fan-out (client.ts), as the backend's notification
+    // drives it. Each session that ever routed to mail attached a subscriber.
+    for (const subscriber of backends.mail.listChangedSubscribers) {
+      await subscriber();
+    }
+    await settle();
+
+    expect(appMail.count).toBe(1);
+    expect(aggregate.count).toBe(1);
+    expect(appDesk.count).toBe(0);
   });
 });

@@ -80,9 +80,9 @@ function isPublicMcpTransport(value: string): value is PublicMcpTransport {
 /**
  * Match `path` (still percent-encoded, without a query string, as Express's
  * `req.path` and `req.baseUrl` give it) against exactly
- * `/metamcp/<name>/(mcp|sse|api)`, or `/metamcp/<name>/app/<app>/mcp`, which
- * maps to the endpoint's own `/metamcp/<name>/mcp` resource (see
- * `matchAppResourcePath`). Returns null for anything else: an extra
+ * `/metamcp/<name>/(mcp|sse|api)`, or `/metamcp/<name>/app/<app>/mcp` (the
+ * per-app address, see `matchAppResourcePath`). Returns null for anything
+ * else: an extra
  * segment, a trailing slash, an empty or doubled segment, another mount, a
  * transport in another case, a name outside the alphabet above, an encoding
  * that does not decode, or a name that decodes to a dot segment (`.`, `..`,
@@ -133,19 +133,25 @@ export function matchPublicMcpResourcePath(
 }
 
 /**
- * The per-app address `/metamcp/<name>/app/<app>/mcp` is NOT a protected
- * resource of its own: the resource is the endpoint, exactly as an API key is
- * the endpoint's. An app path therefore maps to the ENDPOINT's Streamable
- * HTTP resource, `/metamcp/<name>/mcp`, so a 401 on an app address points
- * `resource_metadata` at the endpoint's document, discovery under the app
- * suffix serves the endpoint's document, and a token issued for the endpoint
- * is the token for its apps. No audience is added or checked (the gateway
- * checks no token audience today on any route); a per-app audience is future
- * work.
+ * The per-app address `/metamcp/<name>/app/<app>/mcp`, Streamable HTTP only.
+ *
+ * THE URL IDENTIFIES, THE ENDPOINT AUTHORIZES. The advertised `resource` is
+ * the per-app URL itself, because a standard client (the MCP SDK's
+ * `selectResourceURL`) requires the advertised resource to be a prefix of the
+ * URL it connected to and refuses anything else. That is all the identifier
+ * is for: client discovery. Authorization stays the endpoint's: `name` (the
+ * endpoint) decides whether discovery is served, the authorization server and
+ * the token are the endpoint's, and the gateway's authorization server does
+ * not bind a token to the `resource` it was requested for, so a token
+ * obtained through the endpoint's URL or any of its app URLs is the same
+ * token, valid on the endpoint and on all of its apps, exactly as an API key
+ * bound to the endpoint is. No audience is added or checked (none is checked
+ * on any route today); a per-app audience is future work.
  *
  * `app` is a literal and `<app>` is held to the same closed alphabet and
- * dot-segment rule as the endpoint name, so a junk suffix still matches
- * nothing. Whether `<app>` exists is never consulted.
+ * dot-segment rule as the endpoint name, so the rebuilt path is safe to
+ * reflect. Whether `<app>` exists is never consulted, so a guessed app and a
+ * real one get the same answer before authentication.
  */
 function matchAppResourcePath(
   segments: string[],
@@ -175,7 +181,7 @@ function matchAppResourcePath(
     return null;
   }
   return {
-    path: `${PUBLIC_MCP_MOUNT}/${rawName}/mcp`,
+    path: `${PUBLIC_MCP_MOUNT}/${rawName}/app/${rawApp}/mcp`,
     name,
     transport: "mcp",
   };

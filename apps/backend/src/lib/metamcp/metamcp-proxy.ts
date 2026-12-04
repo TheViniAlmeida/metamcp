@@ -321,6 +321,11 @@ export const createServer = async (
    * subscriber above and by the tools/list re-notify below. Never throws.
    */
   const emitToolListChanged = async (mcpServerUuid: string): Promise<void> => {
+    // A per-app session lists one server, so another server's change says
+    // nothing about its list. Every path that reaches here (backend
+    // subscriber, mount-status listener, tools/list re-notify) is held to the
+    // scope in this one place; an endpoint session is unaffected.
+    if (!inScope(mcpServerUuid)) return;
     toolsSyncCache.clear(mcpServerUuid);
     // A changed backend surface invalidates the audit snapshot immediately;
     // stale names must not remain verified until the consumer lists again.
