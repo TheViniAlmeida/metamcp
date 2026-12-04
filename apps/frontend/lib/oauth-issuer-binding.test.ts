@@ -58,7 +58,11 @@ const h = vi.hoisted(() => {
     get: async (input: { mcp_server_uuid: string }) => {
       const row = rows.get(input.mcp_server_uuid);
       if (!row) {
-        return { success: false as const, message: "OAuth session not found" };
+        return {
+          success: false as const,
+          message: "OAuth session not found",
+          code: "NOT_FOUND" as const,
+        };
       }
       return {
         success: true as const,
@@ -122,7 +126,13 @@ vi.mock("./trpc", async () => {
           get: {
             query: async (input: { uuid: string }) =>
               h.server.exists
-                ? { success: true, data: { uuid: input.uuid } }
+                ? {
+                    success: true,
+                    data: {
+                      uuid: input.uuid,
+                      url: "https://mcp.example.test/mcp",
+                    },
+                  }
                 : { success: false },
           },
         },
@@ -135,13 +145,27 @@ vi.mock("./trpc", async () => {
   };
 });
 
+// /fe-oauth/callback confirms a session before it calls the SDK
+// (lib/oauth-attempt-guard); these tests run signed in.
+vi.mock("./auth-client", () => ({
+  authClient: {
+    getSession: async () => ({
+      data: { user: { id: "admin-1", role: "admin" } },
+    }),
+  },
+}));
+
 vi.mock("./env", () => ({
   getAppUrl: () => "https://gateway.example.test",
 }));
 
 import { getServerSpecificKey, SESSION_KEYS } from "./constants";
 import { completeOAuthCallback } from "./oauth-callback";
-import { createAuthProvider } from "./oauth-provider";
+import {
+  createAuthProvider,
+  createStrictOAuthProvider,
+  OAUTH_STORE_UNAVAILABLE,
+} from "./oauth-provider";
 import { vanillaTrpcClient } from "./trpc";
 
 const SERVER_UUID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
@@ -466,8 +490,10 @@ describe("credentials stored before issuer binding (no issuer)", () => {
 describe("/fe-oauth/callback", () => {
   /** Run the pre-redirect half of the flow the way the Inspector does. */
   async function startFlow() {
+    // /fe-oauth/start runs this with the strict provider.
+    store.set(SESSION_KEYS.SERVER_URL, MCP_URL);
     store.set(SESSION_KEYS.MCP_SERVER_UUID, SERVER_UUID);
-    const result = await auth(createAuthProvider(SERVER_UUID, MCP_URL), {
+    const result = await auth(createStrictOAuthProvider(SERVER_UUID), {
       serverUrl: MCP_URL,
     });
     expect(result).toBe("REDIRECT");
@@ -492,10 +518,61 @@ describe("/fe-oauth/callback", () => {
       refresh_token: "REFRESH-A-NEW",
       issuer: ISSUER_A,
     });
-    // The callback's own write-back from session storage kept the stamps too,
-    // and then cleared the flow's keys.
+    // The stamps come from the strict provider's own writes; the callback
+    // writes nothing else, and leaves none of the flow's keys behind.
     expect(store.has(SESSION_KEYS.SERVER_URL)).toBe(false);
     expect([...store.keys()]).toEqual([]);
+  });
+
+  it("keeps the database's registration and never reads the tab's older copy", async () => {
+    await startFlow();
+    // An older registration this tab kept from before the strict flow.
+    const staleKey = getServerSpecificKey(
+      SESSION_KEYS.CLIENT_INFORMATION,
+      MCP_URL,
+    );
+    store.set(
+      staleKey,
+      JSON.stringify({
+        client_id: "client-STALE",
+        client_secret: "SECRET-STALE",
+        issuer: ISSUER_A,
+      }),
+    );
+    store.set(
+      getServerSpecificKey(SESSION_KEYS.CODE_VERIFIER, MCP_URL),
+      "verifier-STALE",
+    );
+    const reads: string[] = [];
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => {
+        reads.push(k);
+        return store.get(k) ?? null;
+      },
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    const upsert = vi.spyOn(vanillaTrpcClient.frontend.oauth.upsert, "mutate");
+    requests = [];
+
+    await completeOAuthCallback("?code=CODE-1");
+
+    expect(reads).not.toContain(staleKey);
+    expect(
+      reads.filter((k) => k.startsWith(SESSION_KEYS.CODE_VERIFIER)),
+    ).toEqual([]);
+    for (const needle of ["client-STALE", "SECRET-STALE", "verifier-STALE"]) {
+      expect(requests.filter((r) => r.visible.includes(needle))).toEqual([]);
+    }
+    // Only the new tokens are written.
+    expect(
+      upsert.mock.calls.map(([input]) => Object.keys(input).sort()),
+    ).toEqual([["mcp_server_uuid", "tokens"]]);
+    expect((await storedSession()).client_information).toMatchObject({
+      client_id: "client-A",
+      issuer: ISSUER_A,
+    });
+    upsert.mockRestore();
   });
 
   it("does not declare success when the session cannot be saved, and clears the tab's attempt data", async () => {
@@ -506,7 +583,7 @@ describe("/fe-oauth/callback", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(completeOAuthCallback("?code=CODE-1")).rejects.toThrow(
-      "The OAuth session could not be saved.",
+      OAUTH_STORE_UNAVAILABLE,
     );
 
     // Nothing of this attempt stays in the tab: not the registration, the
@@ -521,7 +598,7 @@ describe("/fe-oauth/callback", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(completeOAuthCallback("?code=CODE-1")).rejects.toThrow(
-      "network down",
+      OAUTH_STORE_UNAVAILABLE,
     );
 
     expect([...store.keys()]).toEqual([]);

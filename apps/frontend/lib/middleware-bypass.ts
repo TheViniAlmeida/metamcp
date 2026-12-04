@@ -44,6 +44,13 @@ export const MIDDLEWARE_BYPASS_PREFIXES = [
  * locale prefix (the authorization server was given this exact URL as the
  * redirect target) and must not demand a session before the page can run, so
  * it gets its own branch in middleware.ts rather than the page path.
+ *
+ * `/fe-oauth/start` is where the same flow begins (lib/oauth-start): the
+ * Inspector pages hand the attempt over to it with a full document load,
+ * because the SDK's `auth()` must reach the upstream's authorization server
+ * cross-origin and only these documents allow that. Like the callback it reads
+ * its state from this tab's sessionStorage and takes no URL parameter; the
+ * server data it needs comes through tRPC, which enforces the session itself.
  */
 export const CSP_ONLY_PREFIXES = ["/fe-oauth"] as const;
 

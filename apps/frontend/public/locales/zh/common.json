@@ -67,7 +67,10 @@
   "oauth": {
     "processingCallback": "正在处理 OAuth 回调...",
     "authorizationInProgress": "授权进行中...",
-    "redirecting": "重定向中..."
+    "redirecting": "重定向中...",
+    "startFailed": "无法开始授权。请从服务器页面重新连接。",
+    "backToServers": "返回 MCP 服务器",
+    "adminOnly": "只有管理员可以授权上游 MCP 服务器。"
   },
   "pagination": {
     "previous": "上一页",

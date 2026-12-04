@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 
 import { useTranslations } from "@/hooks/useTranslations";
 
+import { logOAuthFailure } from "../lib/oauth-attempt-guard";
 import { completeOAuthCallback } from "../lib/oauth-callback";
 
 const OAuthCallback = () => {
@@ -25,7 +26,7 @@ const OAuthCallback = () => {
           window.location.search,
         );
       } catch (error) {
-        console.error("OAuth callback error:", error);
+        logOAuthFailure("callback", error);
         window.location.href = "/mcp-servers";
       }
     };

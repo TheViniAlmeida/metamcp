@@ -52,6 +52,7 @@ export const oauthImplementations = {
         return {
           success: false as const,
           message: "OAuth session not found",
+          code: "NOT_FOUND" as const,
         };
       }
 

@@ -67,7 +67,10 @@
   "oauth": {
     "processingCallback": "Processing OAuth callback...",
     "authorizationInProgress": "Authorization in progress...",
-    "redirecting": "Redirecting..."
+    "redirecting": "Redirecting...",
+    "startFailed": "Could not start the authorization. Connect again from the server page.",
+    "backToServers": "Back to MCP servers",
+    "adminOnly": "Only an administrator can authorize an upstream MCP server."
   },
   "pagination": {
     "previous": "Previous",

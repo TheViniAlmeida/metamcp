@@ -358,3 +358,128 @@ export function createAuthProvider(
 ): DbOAuthClientProvider {
   return new DbOAuthClientProvider(mcpServerUuid, serverUrl);
 }
+
+/** What the strict provider throws when the database refuses it. */
+export const OAUTH_STORE_UNAVAILABLE =
+  "The stored OAuth session for this server is not available to this session.";
+
+/*
+ * The provider used ONLY by /fe-oauth/start and /fe-oauth/callback, for a
+ * registered server whose access lib/oauth-attempt-guard has just confirmed.
+ *
+ * It keeps no credential in sessionStorage, reading or writing: client
+ * information, tokens and the code verifier go only through the admin-gated
+ * `oauth.get` / `oauth.upsert`, and it FAILS CLOSED. A rejected call, or any
+ * unsuccessful reply except `code: "NOT_FOUND"` from `oauth.get` (the server is
+ * readable and has nothing stored yet), throws OAUTH_STORE_UNAVAILABLE.
+ *
+ * Why it exists: the guard runs once, before the SDK. The connection provider
+ * above reads a failed `mcpServers.get` as "not registered" and falls back to
+ * sessionStorage, so access revoked while the SDK was still discovering would
+ * have driven a refresh or a code exchange from this tab's local copies. The
+ * connection provider stays as it is because every Inspector connection uses
+ * it (members, STDIO servers, namespace and endpoint targets whose uuid is not
+ * a server's), and those must not depend on admin-only procedures.
+ */
+class StrictDbOAuthClientProvider implements OAuthClientProvider {
+  constructor(private readonly mcpServerUuid: string) {
+    if (!mcpServerUuid) throw new Error(OAUTH_STORE_UNAVAILABLE);
+  }
+
+  get redirectUrl() {
+    return getAppUrl() + "/fe-oauth/callback";
+  }
+
+  get clientMetadata(): OAuthClientMetadata {
+    return {
+      redirect_uris: [this.redirectUrl],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      client_name: "MetaMCP",
+      client_uri: "https://github.com/metatool-ai/metamcp",
+    };
+  }
+
+  private async stored(): Promise<{
+    client_information?: unknown;
+    tokens?: unknown;
+    code_verifier?: string | null;
+  } | null> {
+    let reply;
+    try {
+      reply = await vanillaTrpcClient.frontend.oauth.get.query({
+        mcp_server_uuid: this.mcpServerUuid,
+      });
+    } catch {
+      throw new Error(OAUTH_STORE_UNAVAILABLE);
+    }
+    if (reply?.success) return reply.data;
+    if (reply && "code" in reply && reply.code === "NOT_FOUND") return null;
+    throw new Error(OAUTH_STORE_UNAVAILABLE);
+  }
+
+  private async store(update: {
+    client_information?: OAuthClientInformation;
+    tokens?: OAuthTokens;
+    code_verifier?: string;
+  }): Promise<void> {
+    let reply;
+    try {
+      reply = await vanillaTrpcClient.frontend.oauth.upsert.mutate({
+        mcp_server_uuid: this.mcpServerUuid,
+        ...update,
+      });
+    } catch {
+      throw new Error(OAUTH_STORE_UNAVAILABLE);
+    }
+    if (!reply?.success) throw new Error(OAUTH_STORE_UNAVAILABLE);
+  }
+
+  async clientInformation() {
+    const session = await this.stored();
+    if (!session?.client_information) return undefined;
+    return refuseUnboundClientInformation(
+      await OAuthClientInformationSchema.parseAsync(session.client_information),
+      this.mcpServerUuid,
+    );
+  }
+
+  async saveClientInformation(clientInformation: OAuthClientInformation) {
+    await this.store({ client_information: clientInformation });
+  }
+
+  async tokens() {
+    const session = await this.stored();
+    if (!session?.tokens) return undefined;
+    return withholdUnboundRefreshToken(
+      await OAuthTokensSchema.parseAsync(session.tokens),
+      this.mcpServerUuid,
+    );
+  }
+
+  async saveTokens(tokens: OAuthTokens) {
+    await this.store({ tokens });
+  }
+
+  redirectToAuthorization(authorizationUrl: URL) {
+    window.location.href = authorizationUrl.href;
+  }
+
+  async saveCodeVerifier(codeVerifier: string) {
+    await this.store({ code_verifier: codeVerifier });
+  }
+
+  async codeVerifier() {
+    const codeVerifier = (await this.stored())?.code_verifier;
+    if (!codeVerifier) throw new Error("No code verifier saved for session");
+    return codeVerifier;
+  }
+}
+
+/** The strict provider for /fe-oauth/start and /fe-oauth/callback only. */
+export function createStrictOAuthProvider(
+  mcpServerUuid: string,
+): OAuthClientProvider {
+  return new StrictDbOAuthClientProvider(mcpServerUuid);
+}
