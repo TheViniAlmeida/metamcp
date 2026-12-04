@@ -99,6 +99,7 @@ const EXPECTED_OPERATOR_EXTRA = [
   "frontend.endpoints.update",
   "frontend.namespaces.create",
   "frontend.namespaces.refreshTools",
+  "frontend.namespaces.setServerAppAlias",
   "frontend.namespaces.setToolPolicy",
   "frontend.namespaces.update",
   "frontend.namespaces.updateToolStatus",
@@ -272,6 +273,12 @@ const VALID_INPUTS: Record<string, unknown> = {
     namespaceUuid: UUID_A,
     toolPolicy: "allowlist",
   },
+  "frontend.namespaces.setServerAppAlias": {
+    reason: "unit test",
+    namespaceUuid: UUID_A,
+    serverUuid: UUID_A,
+    appAlias: "unit-test",
+  },
   "frontend.namespaces.update": {
     reason: "unit test",
     uuid: UUID_A,
@@ -418,11 +425,12 @@ describe("the two procedure sets", () => {
 
   // TEST-EDIT (key powers): 28 to 34 more, 38 to 44 in all.
   // TEST-EDIT (SPEC, topology removal): 34 to 40 more, 44 to 50 in all.
-  it("pins the operator set to exactly those 10 plus 40 more, 50 in all", () => {
+  // TEST-EDIT (SPEC, per-app route): namespaces.setServerAppAlias, 41 more, 51.
+  it("pins the operator set to exactly those 10 plus 41 more, 51 in all", () => {
     expect([...ADMIN_PLANE_OPERATOR_PROCEDURES].sort()).toEqual(
       [...EXPECTED_OPERATOR].sort(),
     );
-    expect(ADMIN_PLANE_OPERATOR_PROCEDURES.size).toBe(50);
+    expect(ADMIN_PLANE_OPERATOR_PROCEDURES.size).toBe(51);
   });
 
   it("gives the operator the access-group and tool-policy procedures and the sync set none of them", () => {

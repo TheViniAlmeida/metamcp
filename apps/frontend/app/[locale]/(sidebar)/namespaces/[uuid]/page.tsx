@@ -89,6 +89,16 @@ export default function NamespaceDetailPage({
     ? namespaceResponse.data
     : undefined;
 
+  // The endpoints on this namespace, for the per-app addresses in the server
+  // table (`/metamcp/<endpoint>/app/<app>/mcp`). A failed read shows none.
+  const { data: endpointsResponse } = trpc.frontend.endpoints.list.useQuery();
+  const namespaceEndpointNames = (
+    endpointsResponse?.success ? endpointsResponse.data : []
+  )
+    .filter((endpoint) => endpoint.namespace_uuid === uuid)
+    .map((endpoint) => endpoint.name)
+    .sort();
+
   // MetaMCP Connection setup - connect to the metamcp proxy endpoint for this namespace
   const connection = useConnection({
     mcpServerUuid: uuid, // Using namespace UUID as the "server" UUID for connection
@@ -561,6 +571,7 @@ export default function NamespaceDetailPage({
             servers={namespace.servers}
             namespaceUuid={namespace.uuid}
             onServerStatusChange={handleServerStatusChange}
+            endpointNames={namespaceEndpointNames}
           />
         </div>
 

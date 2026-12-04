@@ -4,10 +4,11 @@ import {
   NamespaceToolPolicy,
   NamespaceToolStatusUpdate,
 } from "@repo/zod-types";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import { db } from "../index";
 import {
+  mcpServersTable,
   namespaceServerMappingsTable,
   namespacesTable,
   namespaceToolMappingsTable,
@@ -15,7 +16,111 @@ import {
 import type { DbExecutor } from "./db-executor";
 import type { WriteCaller } from "./write-caller";
 
+/** Why an app alias was refused; the implementation maps each to a sentence. */
+export type AppAliasRefusal =
+  | "namespace_not_found"
+  | "mount_not_found"
+  | "alias_taken"
+  | "alias_is_server_name";
+
+export type AppAliasWriteResult =
+  | { ok: true; previous: string | null; appAlias: string | null }
+  | { ok: false; refusal: AppAliasRefusal };
+
 export class NamespaceMappingsRepository {
+  /**
+   * Set or clear one mount's app alias (migration 0049), judged on rows locked
+   * in this transaction (a savepoint of the caller's when it holds one).
+   *
+   * Under the namespace row's lock (FOR UPDATE), so two writers of the same
+   * namespace serialize and each sees the other's committed alias:
+   *   - the mount must exist;
+   *   - no OTHER mount of the namespace may carry the alias (the database's
+   *     UNIQUE also holds this; checking first gives a fixed refusal instead
+   *     of a constraint error);
+   *   - no OTHER server mounted in the namespace may be NAMED the alias,
+   *     compared exactly, as the route resolves it: an alias equal to another
+   *     server's name would make `<app>` ambiguous, which the route answers
+   *     with its not-found.
+   * The format is checked by the request schema and by the database's CHECK.
+   */
+  async setAppAlias(
+    input: {
+      namespaceUuid: string;
+      serverUuid: string;
+      appAlias: string | null;
+    },
+    executor?: DbExecutor,
+  ): Promise<AppAliasWriteResult> {
+    return await (executor ?? db).transaction(async (tx) => {
+      const [namespace] = await tx
+        .select({ uuid: namespacesTable.uuid })
+        .from(namespacesTable)
+        .where(eq(namespacesTable.uuid, input.namespaceUuid))
+        .for("update");
+      if (!namespace) return { ok: false, refusal: "namespace_not_found" };
+
+      const match = and(
+        eq(namespaceServerMappingsTable.namespace_uuid, input.namespaceUuid),
+        eq(namespaceServerMappingsTable.mcp_server_uuid, input.serverUuid),
+      );
+      const [mount] = await tx
+        .select({ app_alias: namespaceServerMappingsTable.app_alias })
+        .from(namespaceServerMappingsTable)
+        .where(match)
+        .for("update");
+      if (!mount) return { ok: false, refusal: "mount_not_found" };
+
+      if (input.appAlias !== null) {
+        const [aliasOwner] = await tx
+          .select({ uuid: namespaceServerMappingsTable.mcp_server_uuid })
+          .from(namespaceServerMappingsTable)
+          .where(
+            and(
+              eq(
+                namespaceServerMappingsTable.namespace_uuid,
+                input.namespaceUuid,
+              ),
+              eq(namespaceServerMappingsTable.app_alias, input.appAlias),
+              ne(
+                namespaceServerMappingsTable.mcp_server_uuid,
+                input.serverUuid,
+              ),
+            ),
+          );
+        if (aliasOwner) return { ok: false, refusal: "alias_taken" };
+
+        const [nameOwner] = await tx
+          .select({ uuid: mcpServersTable.uuid })
+          .from(mcpServersTable)
+          .innerJoin(
+            namespaceServerMappingsTable,
+            eq(
+              mcpServersTable.uuid,
+              namespaceServerMappingsTable.mcp_server_uuid,
+            ),
+          )
+          .where(
+            and(
+              eq(
+                namespaceServerMappingsTable.namespace_uuid,
+                input.namespaceUuid,
+              ),
+              eq(mcpServersTable.name, input.appAlias),
+              ne(mcpServersTable.uuid, input.serverUuid),
+            ),
+          );
+        if (nameOwner) return { ok: false, refusal: "alias_is_server_name" };
+      }
+
+      await tx
+        .update(namespaceServerMappingsTable)
+        .set({ app_alias: input.appAlias })
+        .where(match);
+      return { ok: true, previous: mount.app_alias, appAlias: input.appAlias };
+    });
+  }
+
   async updateServerStatus(input: NamespaceServerStatusUpdate) {
     const [updatedMapping] = await db
       .update(namespaceServerMappingsTable)

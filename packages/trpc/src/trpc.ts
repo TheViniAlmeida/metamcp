@@ -303,6 +303,7 @@ export const ADMIN_PLANE_OPERATOR_PROCEDURES: ReadonlySet<string> = new Set([
   "frontend.namespaces.refreshTools",
   "frontend.namespaces.removalImpact",
   "frontend.namespaces.remove",
+  "frontend.namespaces.setServerAppAlias",
   "frontend.namespaces.setToolPolicy",
   "frontend.namespaces.update",
   "frontend.namespaces.updateToolStatus",
@@ -343,6 +344,7 @@ export const ADMIN_PLANE_OPERATOR_MUTATIONS: ReadonlySet<string> = new Set([
   "frontend.namespaces.create",
   "frontend.namespaces.refreshTools",
   "frontend.namespaces.remove",
+  "frontend.namespaces.setServerAppAlias",
   "frontend.namespaces.setToolPolicy",
   "frontend.namespaces.update",
   "frontend.namespaces.updateToolStatus",
@@ -422,8 +424,9 @@ export const ADMIN_PLANE_HUMAN_ONLY_PROCEDURES: ReadonlySet<string> = new Set([
  *    `confirmations` field (ADMIN_PLANE_OPERATOR_CONFIRMATIONS).
  *  - 4: the leaf-only topology removals (`endpoints`, `namespaces` and
  *    `mcpServers` `.removalImpact` and `.remove`) and their confirmations.
+ *  - 5: `namespaces.setServerAppAlias`, a mount's alias on the per-app route.
  */
-export const ADMIN_PLANE_OPERATOR_CONTRACT_VERSION = 4;
+export const ADMIN_PLANE_OPERATOR_CONTRACT_VERSION = 5;
 
 /**
  * The fields beyond `reason` an operator change must carry, by procedure,

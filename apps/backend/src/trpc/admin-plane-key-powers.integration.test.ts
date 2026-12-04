@@ -1380,7 +1380,7 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
 
   // ---------------------------------------------------------------------------
   describe("the operator contract", () => {
-    it("reports contract 4, the procedure set and the confirmations the removals need", async () => {
+    it("reports contract 5, the procedure set and the confirmations the removals need", async () => {
       const reply = await operatorRead(
         "apiKeys.operatorCapabilities",
         undefined,
@@ -1394,7 +1394,9 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
       };
       // TEST-EDIT (SPEC, topology removal): contract 4, 50 procedures (28
       // mutations), and the three removals' confirmations beside the key's.
-      expect(caps.contract_version).toBe(4);
+      // TEST-EDIT (SPEC, per-app route): namespaces.setServerAppAlias, so
+      // contract 5, 51 procedures (29 mutations).
+      expect(caps.contract_version).toBe(5);
       expect(caps.procedures).toEqual(
         expect.arrayContaining([
           "frontend.apiKeys.reactivate",
@@ -1405,8 +1407,8 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
           "frontend.logs.history",
         ]),
       );
-      expect(caps.procedures).toHaveLength(50);
-      expect(caps.mutations).toHaveLength(28);
+      expect(caps.procedures).toHaveLength(51);
+      expect(caps.mutations).toHaveLength(29);
       expect(caps.mutations).not.toContain("frontend.apiKeys.removalImpact");
       for (const kind of ["endpoints", "namespaces", "mcpServers"]) {
         expect(caps.procedures).toContain(`frontend.${kind}.removalImpact`);

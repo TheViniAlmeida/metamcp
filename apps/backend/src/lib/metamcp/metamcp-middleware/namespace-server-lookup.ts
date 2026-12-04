@@ -1,5 +1,5 @@
 import { McpServerStatusEnum } from "@repo/zod-types";
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 
 import { db } from "../../../db/index";
 import {
@@ -80,4 +80,56 @@ export async function findNamespaceServerUuidsByName(
     .where(and(...conditions));
 
   return rows.map((row) => row.uuid);
+}
+
+/**
+ * Resolve the `<app>` segment of `/metamcp/<endpoint>/app/<app>/mcp` to the
+ * ONE server of this namespace it names, or `undefined`.
+ *
+ * `<app>` names a server by the mount's `app_alias` (migration 0049) or by the
+ * server's own name, both compared exactly, as every other name lookup here
+ * is. Only ACTIVE mounts of THIS namespace are candidates: a server mounted
+ * only in another namespace, a mount switched to INACTIVE and a name nothing
+ * matches all answer `undefined`, and the route answers each with the same
+ * not-found.
+ *
+ * AMBIGUITY FAILS CLOSED. Two mounted servers can share a name (see
+ * `findNamespaceServerUuidsByName`), and a server renamed or mounted after an
+ * alias was set can take a name equal to another mount's alias. Either way
+ * the segment names more than one server, and guessing would serve the wrong
+ * backend under a URL a person chose for another one, so the answer is
+ * `undefined`. The alias writer refuses to create that state; this is the
+ * read-side half for the state it cannot prevent.
+ *
+ * A database error is NOT caught: it propagates and the route fails closed
+ * with its generic error, never with a not-found that could be cached as one.
+ */
+export async function resolveNamespaceApp(
+  namespaceUuid: string,
+  appSegment: string,
+): Promise<string | undefined> {
+  const rows = await db
+    .select({ uuid: mcpServersTable.uuid })
+    .from(mcpServersTable)
+    .innerJoin(
+      namespaceServerMappingsTable,
+      eq(mcpServersTable.uuid, namespaceServerMappingsTable.mcp_server_uuid),
+    )
+    .where(
+      and(
+        eq(namespaceServerMappingsTable.namespace_uuid, namespaceUuid),
+        eq(
+          namespaceServerMappingsTable.status,
+          McpServerStatusEnum.enum.ACTIVE,
+        ),
+        or(
+          eq(namespaceServerMappingsTable.app_alias, appSegment),
+          eq(mcpServersTable.name, appSegment),
+        ),
+      ),
+    );
+
+  const uuids = new Set(rows.map((row) => row.uuid.toLowerCase()));
+  if (uuids.size !== 1) return undefined;
+  return [...uuids][0];
 }

@@ -8,6 +8,7 @@ import logger from "@/utils/logger";
 
 import { endpointsRepository } from "../db/repositories/endpoints.repo";
 import type { ApiKeyAuthenticatedRequest } from "./api-key-oauth.middleware";
+import { sendEndpointNotFound } from "./endpoint-not-found";
 
 /**
  * ENDPOINT-NAME PROBES, the traffic this limiter exists for.
@@ -173,11 +174,7 @@ export function createLookupEndpoint({
       const endpoint = await endpointsRepository.findByName(endpointName);
       if (!endpoint) {
         if (afterAuthentication) {
-          return res.status(404).json({
-            error: "Endpoint not found",
-            message: `No endpoint found with name: ${endpointName}`,
-            timestamp: new Date().toISOString(),
-          });
+          return sendEndpointNotFound(res, endpointName);
         }
         if (probeKey) limiter.recordFailedAttempt(probeKey);
         reportProbe(endpointName, clientIp);

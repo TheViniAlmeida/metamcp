@@ -75,6 +75,10 @@ import {
 } from "../../lib/metamcp/session-binding-denial";
 import { recordSessionCeilingEvent } from "../../lib/metamcp/session-ceiling-events";
 import {
+  scopeFromInitParams,
+  scopeToInitParams,
+} from "../../lib/metamcp/session-scope";
+import {
   assertRecoveryHydrationContract,
   hydrateRecoveredTransport,
 } from "../../lib/metamcp/transport-recovery-hydration";
@@ -82,9 +86,15 @@ import {
   bindingMatches,
   boundSessionMatches,
   classifyBindingDenial,
+  type EndpointBinding,
   SessionBinding,
   SessionLifetimeManagerImpl,
 } from "../../lib/session-lifetime-manager";
+import {
+  APP_ROUTE_PATH,
+  type AppScopedRequest,
+  resolveAppScope,
+} from "./app-scope";
 import { PublicSessionSweeper } from "./public-session-sweeper";
 
 /**
@@ -95,9 +105,43 @@ import { PublicSessionSweeper } from "./public-session-sweeper";
  */
 function requestBinding(authReq: ApiKeyAuthenticatedRequest): SessionBinding {
   return {
+    ...requestEndpointBinding(authReq),
+    identity: resolveSessionIdentity(authReq),
+  };
+}
+
+/**
+ * The endpoint half of the binding a request presents: namespace, endpoint
+ * name and, on the per-app route, the one server it is scoped to. Absent on
+ * the endpoint's own route, so every binding there is what it always was.
+ */
+function requestEndpointBinding(
+  authReq: ApiKeyAuthenticatedRequest,
+): EndpointBinding {
+  const scope = (authReq as AppScopedRequest).appScope;
+  return {
     namespaceUuid: authReq.namespaceUuid,
     endpointName: authReq.endpointName,
-    identity: resolveSessionIdentity(authReq),
+    ...(scope !== undefined ? { scopeServerUuid: scope.serverUuid } : {}),
+  };
+}
+
+/**
+ * The endpoint half of the binding a persisted row records, or `undefined`
+ * when its scope pin is unreadable: such a row is never served (fail closed,
+ * see scopeFromInitParams).
+ */
+function storedEndpointBinding(
+  stored: PersistedMcpSession,
+): EndpointBinding | undefined {
+  const pinned = scopeFromInitParams(stored.init_params);
+  if (!pinned.ok) return undefined;
+  return {
+    namespaceUuid: stored.namespace_uuid,
+    endpointName: stored.endpoint_name,
+    ...(pinned.scope !== undefined
+      ? { scopeServerUuid: pinned.scope.serverUuid }
+      : {}),
   };
 }
 
@@ -262,16 +306,7 @@ export async function resolveDeletableSession(
     );
     stored = null;
   }
-  if (
-    !stored ||
-    !bindingMatches(
-      {
-        namespaceUuid: stored.namespace_uuid,
-        endpointName: stored.endpoint_name,
-      },
-      target,
-    )
-  ) {
+  if (!stored || !bindingMatches(storedEndpointBinding(stored), target)) {
     return { outcome: "not_found" };
   }
   const rawToken = extractPresentedCredential(authReq, authReq.endpoint);
@@ -740,16 +775,14 @@ async function recoverPersistedSessionOnce(
   // so the endpoint check exists exactly once file-wide and cannot drift
   // between the legs. The credential half of this path's guard is the
   // `auth_method` + `auth_principal` comparison further down.
+  //
+  // The scope is part of the endpoint half: a row opened on the aggregate
+  // route never recovers on a per-app route, nor one app's row on another's,
+  // and a row whose scope pin cannot be read never recovers at all.
   if (
     !bindingMatches(
-      {
-        namespaceUuid: stored.namespace_uuid,
-        endpointName: stored.endpoint_name,
-      },
-      {
-        namespaceUuid: authReq.namespaceUuid,
-        endpointName: authReq.endpointName,
-      },
+      storedEndpointBinding(stored),
+      requestEndpointBinding(authReq),
     )
   ) {
     return { status: "not_found" };
@@ -896,15 +929,26 @@ async function rebuildRecoveredTransport(
   // MCP_ENDPOINT_PRESENTATION kill switch still wins over a pin. Title and
   // instructions are not restored: a recovered session skips `initialize`.
   const pinned = presentationFromInitParams(stored.init_params);
+  // The scope was already checked against this request's route by the
+  // binding comparison above, so the request's scope IS the row's.
+  const scope = (authReq as AppScopedRequest).appScope;
   const mcpServerInstance =
-    pinned === undefined
-      ? await metaMcpServerPool.getServer(sessionId, stored.namespace_uuid)
-      : await metaMcpServerPool.getServer(
+    scope !== undefined
+      ? await metaMcpServerPool.getServer(
           sessionId,
           stored.namespace_uuid,
           false,
           pinned,
-        );
+          scope,
+        )
+      : pinned === undefined
+        ? await metaMcpServerPool.getServer(sessionId, stored.namespace_uuid)
+        : await metaMcpServerPool.getServer(
+            sessionId,
+            stored.namespace_uuid,
+            false,
+            pinned,
+          );
   if (!mcpServerInstance) {
     logger.error(
       `Lazy recovery: failed to acquire MetaMCP server instance for namespace ${stored.namespace_uuid} (session ${sessionId}).`,
@@ -1417,10 +1461,12 @@ streamableHttpRouter.get("/health/sessions", async (req, res) => {
 });
 
 streamableHttpRouter.get(
-  "/:endpoint_name/mcp",
+  ["/:endpoint_name/mcp", APP_ROUTE_PATH],
   lookupEndpoint,
   authenticateApiKey,
   rateLimitMiddleware,
+  // Per-app route only, and after authentication (see app-scope.ts).
+  resolveAppScope,
   async (req, res, next) => {
     // const authReq = req as ApiKeyAuthenticatedRequest;
     // const { namespaceUuid, endpointName } = authReq;
@@ -1952,10 +1998,12 @@ function jsonRpcMethodLabel(message: unknown): string {
 }
 
 streamableHttpRouter.post(
-  "/:endpoint_name/mcp",
+  ["/:endpoint_name/mcp", APP_ROUTE_PATH],
   lookupEndpoint,
   authenticateApiKey,
   rateLimitMiddleware,
+  // Per-app route only, and after authentication (see app-scope.ts).
+  resolveAppScope,
   // Before admission: a declared oversize must not take a ceiling slot, a
   // pooled instance, a registration or a row, nor trigger lazy recovery.
   refuseDeclaredOversize,
@@ -2107,15 +2155,25 @@ streamableHttpRouter.post(
 
         // Get or create MetaMCP server instance from the pool. The call keeps
         // its two-argument shape for every session without a presentation.
+        // A per-app session (session-scope.ts) also carries its scope.
+        const appScope = (authReq as AppScopedRequest).appScope;
         const mcpServerInstance =
-          presentation === undefined
-            ? await metaMcpServerPool.getServer(newSessionId, namespaceUuid)
-            : await metaMcpServerPool.getServer(
+          appScope !== undefined
+            ? await metaMcpServerPool.getServer(
                 newSessionId,
                 namespaceUuid,
                 false,
                 presentation,
-              );
+                appScope,
+              )
+            : presentation === undefined
+              ? await metaMcpServerPool.getServer(newSessionId, namespaceUuid)
+              : await metaMcpServerPool.getServer(
+                  newSessionId,
+                  namespaceUuid,
+                  false,
+                  presentation,
+                );
         if (admissionClosed) {
           await cleanupAdmission(newSessionId);
           return;
@@ -2240,7 +2298,12 @@ streamableHttpRouter.post(
               // `{}` for a session with no presentation, exactly what was
               // always stored. Otherwise the behavioural pin that lazy
               // recovery restores (see presentationToInitParams).
-              init_params: presentationToInitParams(presentation),
+              // A per-app session also pins its scope, which recovery
+              // requires to match the route it is presented on.
+              init_params: {
+                ...presentationToInitParams(presentation),
+                ...scopeToInitParams(appScope),
+              },
               gateway_boot_id: GATEWAY_BOOT_ID,
               capability_hash: GATEWAY_CAPABILITY_HASH,
             })
@@ -2445,10 +2508,12 @@ streamableHttpRouter.post(
 );
 
 streamableHttpRouter.delete(
-  "/:endpoint_name/mcp",
+  ["/:endpoint_name/mcp", APP_ROUTE_PATH],
   lookupEndpoint,
   authenticateApiKey,
   rateLimitMiddleware,
+  // Per-app route only, and after authentication (see app-scope.ts).
+  resolveAppScope,
   async (req, res, next) => {
     const authReq = req as ApiKeyAuthenticatedRequest;
     const { namespaceUuid, endpointName } = authReq;

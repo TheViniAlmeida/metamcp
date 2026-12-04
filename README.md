@@ -119,6 +119,7 @@ Grouped by the property they defend. Every entry maps to one or more fork PRs do
 ### Per-endpoint presentation
 
 - **Endpoint presentation**: a title and a short instructions paragraph that every client receives at `initialize`, and an option to leave output schemas out of `tools/list`, set per endpoint by a human administrator from the endpoint's edit dialog. Ships inert: an endpoint with no settings is served exactly as before, and `MCP_ENDPOINT_PRESENTATION=off` turns the feature off for every endpoint. See [Endpoint presentation](#endpoint-presentation).
+- **Per-app address**: `/metamcp/<endpoint>/app/<app>/mcp` serves one server of the endpoint's namespace, with the endpoint's own credentials, so a client can add each backend as its own connection. `<app>` is the mount's app alias or the server's name. See [Per-app address](#per-app-address).
 - **Lean tool listing**: an endpoint can list four tools (`search_tools`, `describe_tool`, `call_tool`, `call_write_tool`) instead of its whole catalog, for clients that load every tool definition into context up front. Search and describe read the same policy-filtered listing a normal client gets, and both call tools run the real tool through the same middleware chain as a direct call, so audit, overrides, the retired-tool redirect and the namespace policy apply to the real tool name. It is opt-in per endpoint, meant for a separate "lean twin" endpoint and never for an existing one, and `MCP_LEAN_LISTING=off` turns it off. See [Lean tool listing](#lean-tool-listing).
 
 ## Security
@@ -602,6 +603,18 @@ Properties and costs to weigh before turning it on:
 Creating an unrestricted twin is not an acceptable shortcut, and no existing endpoint changes its listing mode. Before enabling it for a consumer class, take a connection census, confirm none of the consumers uses deny rules, approval allowlists or hooks keyed on real tool names, and run a representative set of queries on a canary to see that the right tool is among the first three matches.
 
 **Turning it off.** Choosing the full list in the panel (or clearing the endpoint's settings) stops new sessions from being lean and leaves running lean sessions alone. `MCP_LEAN_LISTING=off` (then a restart) is the emergency lever: recovered lean sessions also present the full list, and a client still holding the lean tools needs to reconnect (a connector that does not honour re-initialization needs a manual reconnect). The switch leaves title, instructions and the output-schema setting alone; `MCP_ENDPOINT_PRESENTATION=off` turns off all of presentation, lean included.
+
+### Per-app address
+
+`/metamcp/<endpoint>/app/<app>/mcp` is a Streamable HTTP endpoint that serves ONE server of the endpoint's namespace. It exists for clients that group tools by connection: each backend becomes its own connection under a name the user picks, instead of one connection listing every backend's tools.
+
+- **`<app>`** is the mount's app alias, or else the server's own name, both compared exactly. The alias is optional and set per namespace, from the namespace page's server table (administrators) or with the admin-only `namespaces.setServerAppAlias` (also open to an operator-scope admin-plane key, with `reason`, and audited as `namespace.app_alias`). Format: lowercase letters, digits and hyphens, starting with a letter or digit, at most 63 characters. An alias is unique within the namespace and may not be the name of another server mounted there.
+- **Same door.** The route runs the endpoint's own chain: endpoint lookup, authentication (the endpoint's API keys including a key scoped to it, OAuth, access groups, IP policy) and rate limit, and only then resolves `<app>`. No new credential exists for it, and a credential the endpoint refuses is refused here the same way.
+- **One server.** `tools/list` returns that server's tools, filtered by the namespace's tool statuses, tool policy and overrides exactly as on the endpoint's route, under their names without the `<server>__` prefix. A call names the tool the same way; it is routed, filtered and audited under the full `<server>__<tool>` name, so the audit row reads as it does on the endpoint's route, and a tool that is inactive there is refused here. A call never reaches another server.
+- **Not found looks the same.** An app that names no server, a server mounted only in another namespace, an inactive mount, or a segment that names two servers (a server name equal to another mount's alias, which the writer refuses but a later rename can produce) all get the response an authenticated caller gets for an endpoint that does not exist.
+- **Sessions are bound to the address.** A session opened on an app address is served only there; it is refused on the endpoint's own address and on another app's, and the reverse. Lazy recovery keeps the binding, and a persisted session whose scope cannot be read is not recovered (the client re-initializes).
+- **Presentation.** Title, instructions and the output-schema trim apply; a lean endpoint serves the full listing on an app address, because the lean meta tools speak in the endpoint's prefixed names.
+- **Not on this address:** SSE, the OpenAPI view, and the admin Inspector.
 
 ## Connect a client
 

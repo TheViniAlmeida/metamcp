@@ -17,7 +17,11 @@ import {
   ReadResourceRequestSchema,
   Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { McpServerErrorStatusEnum, ServerParameters } from "@repo/zod-types";
+import {
+  McpServerErrorStatusEnum,
+  McpServerStatusEnum,
+  ServerParameters,
+} from "@repo/zod-types";
 import { z } from "zod";
 
 import { describeDbError } from "@/lib/db-error-summary";
@@ -55,6 +59,7 @@ import {
 import {
   getMcpServers,
   getNamespaceListingServers,
+  getNamespaceServerStates,
   type NamespaceListingServers,
 } from "./fetch-metamcp";
 import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
@@ -110,6 +115,12 @@ import {
   isToolCallReplaySafeError,
 } from "./session-error";
 import { recoverFailedSession, SessionRecoveries } from "./session-recovery";
+import {
+  aggregateToolName,
+  presentationForScope,
+  type SessionScope,
+  withScopedName,
+} from "./session-scope";
 import {
   AuditSchemaRefresher,
   ToolArgSchemaRegistry,
@@ -179,11 +190,31 @@ export const createServer = async (
   // Omitted for every session that has none, which is then served exactly as
   // before this parameter existed.
   presentationInput?: SessionPresentation,
+  // The one server a per-app session (`/metamcp/<endpoint>/app/<app>/mcp`)
+  // serves, resolved by the router or restored from the session's pin.
+  // Omitted for every other session, which is then served exactly as before
+  // this parameter existed. See session-scope.ts.
+  scope?: SessionScope,
 ) => {
   // Applied again here although the router already applied it: every path into
   // this function, the admin Inspector and tests included, is then subject to
   // the MCP_ENDPOINT_PRESENTATION kill switch. Applying it twice is harmless.
-  const presentation = effectivePresentation(presentationInput);
+  // A scoped session is never lean (presentationForScope).
+  const presentation = presentationForScope(
+    effectivePresentation(presentationInput),
+    scope,
+  );
+  const scopedServerUuid = scope?.serverUuid.toLowerCase();
+  /** Whether a server is one this session may list or reach at all. */
+  const inScope = (uuid: string): boolean =>
+    scopedServerUuid === undefined || uuid.toLowerCase() === scopedServerUuid;
+  /** A server map narrowed to the session's scope; the input, unscoped. */
+  const scopedServers = <T>(servers: Record<string, T>): Record<string, T> =>
+    scopedServerUuid === undefined
+      ? servers
+      : Object.fromEntries(
+          Object.entries(servers).filter(([uuid]) => inScope(uuid)),
+        );
   // A lean session lists four meta tools instead of the catalog (lean-
   // listing.ts). The trim is moot there: lean listings carry no output schemas
   // and `describe_tool` returns one only on request.
@@ -547,10 +578,15 @@ export const createServer = async (
     // before anything below prunes routes or settles what is owed.
     let listing: NamespaceListingServers;
     try {
-      listing = await getNamespaceListingServers(
+      const read = await getNamespaceListingServers(
         context.namespaceUuid,
         includeInactiveServers,
       );
+      // A scoped session lists, warms and routes its one server only.
+      listing = {
+        routable: scopedServers(read.routable),
+        errorGated: scopedServers(read.errorGated),
+      };
     } catch (error) {
       if (!audit) {
         logger.error(
@@ -1318,8 +1354,11 @@ export const createServer = async (
 
     const { serverName: serverPrefix, originalToolName } = parsed;
     const { allowedToolServerUuids } = context as ToolFilterCallContext;
+    // The filter's verdict AND the session's scope: a scoped session never
+    // reaches another server, whatever route it still holds.
     const isAllowedServer = (uuid: string): boolean =>
-      !allowedToolServerUuids || allowedToolServerUuids.includes(uuid);
+      inScope(uuid) &&
+      (!allowedToolServerUuids || allowedToolServerUuids.includes(uuid));
 
     // Try to find the tool in pre-populated mappings first
     let clientForTool: ConnectedClient | undefined = toolToClient[name];
@@ -1339,9 +1378,8 @@ export const createServer = async (
     // a miss on a mounted server answers "backend unavailable" (the tool was
     // not run, retry) instead of "Unknown tool". See tool-call-routing.ts.
     if (!clientForTool || !serverUuid) {
-      const serverParams = await getMcpServers(
-        namespaceUuid,
-        includeInactiveServers,
+      const serverParams = scopedServers(
+        await getMcpServers(namespaceUuid, includeInactiveServers),
       );
       const route = await routeUnmappedToolCall({
         namespaceUuid,
@@ -1909,12 +1947,37 @@ export const createServer = async (
   }
 
   // Set up the handlers with middleware
+  // The sanitized name of the scoped server as it is mounted NOW, the prefix
+  // a scoped call is routed under (session-scope.ts, aggregateToolName). Read
+  // per call, so a rename takes effect without a reconnect. `undefined` when
+  // the server is no longer mounted (ACTIVE, for a public session) in this
+  // namespace: the call then answers Unknown tool, as a call to a server that
+  // left the namespace does on the aggregate route.
+  const scopedServerPrefix = async (): Promise<string | undefined> => {
+    if (scopedServerUuid === undefined) return undefined;
+    const states = await getNamespaceServerStates(namespaceUuid);
+    const mounted = states.find(
+      (state) =>
+        inScope(state.uuid) &&
+        (includeInactiveServers ||
+          state.mountStatus === McpServerStatusEnum.enum.ACTIVE),
+    );
+    return mounted?.name ? sanitizeName(mounted.name) : undefined;
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async (request) => {
     // Static: no backend, no database, and no state touched. A lean
     // `tools/list` must not bump the schema generation or clear the audit
     // registry, because no real listing was exposed to the client.
     if (lean) return { tools: [...leanMetaTools()] };
-    const result = await listForClient(request);
+    const listed = await listForClient(request);
+    // A scoped session lists its one server's tools without the
+    // `<server>__` prefix (session-scope.ts). The audit snapshot inside
+    // `listForClient` keeps the aggregate names the call is judged under.
+    const result =
+      scopedServerUuid === undefined
+        ? listed
+        : { ...listed, tools: listed.tools.map(withScopedName) };
     // The trim applies to what the client receives only. The audit snapshot
     // was taken from the untrimmed result inside `listForClient`, and
     // `withoutOutputSchema` copies, so the shared result objects the
@@ -1938,7 +2001,27 @@ export const createServer = async (
       ? createLeanPrelude({ catalog: leanCatalog, log: leanLog })
       : undefined;
 
-  server.setRequestHandler(CallToolRequestSchema, async (incoming, extra) => {
+  server.setRequestHandler(CallToolRequestSchema, async (received, extra) => {
+    // A scoped call names the tool as its listing did, without the server
+    // prefix; it is routed, filtered and audited under the aggregate name, so
+    // every check the aggregate route applies applies here unchanged.
+    let incoming = received;
+    if (scopedServerUuid !== undefined) {
+      const prefix = await scopedServerPrefix();
+      if (prefix === undefined) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Unknown tool: ${received.params.name}`,
+        );
+      }
+      incoming = {
+        ...received,
+        params: {
+          ...received.params,
+          name: aggregateToolName(prefix, received.params.name),
+        },
+      };
+    }
     const prelude = leanPrelude ? await leanPrelude(incoming) : undefined;
     if (prelude?.answer) return prelude.answer;
     const request = prelude?.request ?? incoming;

@@ -41,6 +41,7 @@ const buildRouter = (
     updateToolStatus: okImpl({ success: true, message: "updated" }),
     updateToolOverrides: okImpl({ success: true, message: "updated" }),
     setToolPolicy: okImpl({ success: true, message: "set" }),
+    setServerAppAlias: okImpl({ success: true, message: "set" }),
     refreshTools: okImpl({ success: true, message: "refreshed" }),
     // TEST-EDIT (REFACTOR, topology removal): the router's new leaf-only
     // removal implementations, stubbed like their siblings.
@@ -121,6 +122,30 @@ describe("namespaces curation mutations — admin gate", () => {
     await expect(
       router.createCaller(memberCtx).updateToolOverrides(toolOverridesInput),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("setServerAppAlias: admin allowed, member FORBIDDEN, impl untouched by a member", async () => {
+    const setServerAppAlias = okImpl({ success: true, message: "set" });
+    const router = buildRouter({ setServerAppAlias });
+    const input = {
+      namespaceUuid: NAMESPACE_UUID,
+      serverUuid: SERVER_UUID,
+      appAlias: "gw-1",
+    };
+
+    await expect(
+      router.createCaller(memberCtx).setServerAppAlias(input),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(setServerAppAlias).not.toHaveBeenCalled();
+
+    await expect(
+      router.createCaller(adminCtx).setServerAppAlias(input),
+    ).resolves.toEqual({ success: true, message: "set" });
+    expect(setServerAppAlias).toHaveBeenCalledWith(
+      input,
+      "admin-1",
+      expect.objectContaining({ actor_id: "admin-1" }),
+    );
   });
 
   it("setToolPolicy: admin allowed, member FORBIDDEN, impl untouched by a member", async () => {

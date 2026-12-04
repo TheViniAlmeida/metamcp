@@ -8,6 +8,7 @@ import type { SessionPresentation } from "./endpoint-presentation";
 import { mcpServerPool } from "./mcp-server-pool";
 import { MetaMCPHandlerContext } from "./metamcp-middleware/functional-middleware";
 import { createServer } from "./metamcp-proxy";
+import type { SessionScope } from "./session-scope";
 
 export interface MetaMcpServerInstance {
   server: Server;
@@ -83,6 +84,9 @@ export class MetaMcpServerPool {
     // for a session on an endpoint that has any. Undefined for every other
     // session, which takes every path below exactly as it always did.
     presentation?: SessionPresentation,
+    // The one server a per-app session serves (session-scope.ts). Undefined
+    // for every other session.
+    scope?: SessionScope,
   ): Promise<MetaMcpServerInstance | undefined> {
     // Check if we already have an active server for this sessionId
     if (this.activeServers[sessionId]) {
@@ -96,8 +100,12 @@ export class MetaMcpServerPool {
     // only at construction. Building a fresh shell is cheap (createServer has
     // no top-level await; backend connections are acquired lazily), and the
     // idle shell stays in place for the next default session.
+    // A scoped session never converts one either: the idle shell serves the
+    // whole namespace, and its scope is fixed at construction.
     const idleServer =
-      presentation === undefined ? this.idleServers[namespaceUuid] : undefined;
+      presentation === undefined && scope === undefined
+        ? this.idleServers[namespaceUuid]
+        : undefined;
     if (idleServer) {
       // Convert idle server to active server
       delete this.idleServers[namespaceUuid];
@@ -121,6 +129,7 @@ export class MetaMcpServerPool {
       namespaceUuid,
       includeInactiveServers,
       presentation,
+      scope,
     );
     if (!newServer) {
       return undefined;
@@ -148,20 +157,33 @@ export class MetaMcpServerPool {
     namespaceUuid: string,
     includeInactiveServers: boolean = false,
     presentation?: SessionPresentation,
+    scope?: SessionScope,
   ): Promise<MetaMcpServerInstance | undefined> {
     try {
       // Create the MetaMCP server - MCP server pool is pre-warmed during startup.
       // The fourth argument is passed only when there is a presentation, so
       // every other session reaches createServer with the call it always made.
       const serverInstance =
-        presentation === undefined
-          ? await createServer(namespaceUuid, sessionId, includeInactiveServers)
-          : await createServer(
+        scope !== undefined
+          ? await createServer(
               namespaceUuid,
               sessionId,
               includeInactiveServers,
               presentation,
-            );
+              scope,
+            )
+          : presentation === undefined
+            ? await createServer(
+                namespaceUuid,
+                sessionId,
+                includeInactiveServers,
+              )
+            : await createServer(
+                namespaceUuid,
+                sessionId,
+                includeInactiveServers,
+                presentation,
+              );
 
       return serverInstance;
     } catch (error) {

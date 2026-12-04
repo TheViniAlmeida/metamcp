@@ -250,6 +250,9 @@ const ACTION_CLASSES: Readonly<
   // Switching a tool on is new access; switching one off takes it away.
   "namespace.tool_status": (detail) =>
     detail.status === "INACTIVE" ? "tighten" : "loosen",
+  // An app alias is a second name for a mount on the per-app route; the same
+  // server is reachable there by its own name, by the same credentials.
+  "namespace.app_alias": "change",
   // allow_all serves every tool without a row; allowlist serves only listed
   // ones. Switching to allow_all widens what callers reach.
   "namespace.tool_policy": (detail) =>

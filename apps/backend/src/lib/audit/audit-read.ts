@@ -47,6 +47,7 @@ export const AUDIT_LIST_DETAIL_KEYS: ReadonlySet<string> = new Set([
   "tool_policy",
   "tool_uuid",
   "server_uuid",
+  "app_alias",
   "allowed_cidrs",
   "ip_policy_mode",
   "mode",

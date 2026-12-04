@@ -50,11 +50,15 @@ import {
 import { useTranslations } from "@/hooks/useTranslations";
 import { trpc } from "@/lib/trpc";
 
+import { NamespaceServerAppAlias } from "./namespace-server-app-alias";
+
 interface NamespaceServersTableProps {
   servers: NamespaceServer[];
   namespaceUuid: string;
   onServerStatusChange?: () => void; // Callback for when server status changes
   sessionInitializing?: boolean; // Whether session initialization is in progress
+  // Names of the endpoints on this namespace, for the per-app addresses.
+  endpointNames?: readonly string[];
 }
 
 export function NamespaceServersTable({
@@ -62,6 +66,7 @@ export function NamespaceServersTable({
   namespaceUuid,
   onServerStatusChange,
   sessionInitializing = false,
+  endpointNames = [],
 }: NamespaceServersTableProps) {
   const router = useRouter();
   const { t } = useTranslations();
@@ -202,6 +207,20 @@ export function NamespaceServersTable({
           </div>
         );
       },
+    },
+    {
+      accessorKey: "app_alias",
+      header: t("namespaces:serversTable.appAlias"),
+      cell: ({ row }) => (
+        <NamespaceServerAppAlias
+          namespaceUuid={namespaceUuid}
+          server={row.original}
+          endpointNames={endpointNames}
+          otherServerNames={servers
+            .filter((other) => other.uuid !== row.original.uuid)
+            .map((other) => other.name)}
+        />
+      ),
     },
     {
       accessorKey: "type",

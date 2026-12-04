@@ -190,7 +190,18 @@
     "toggleTooFastDescription": "Please wait before toggling this server again to prevent conflicts.",
     "errorStatus": "Error Status",
     "error": "Error",
-    "noError": "No Error"
+    "noError": "No Error",
+    "appAlias": "App alias",
+    "appAliasEdit": "Edit app alias of {{name}}",
+    "appAliasPlaceholder": "none (reached by its name)",
+    "appAliasHelp": "Lowercase letters, digits and hyphens, up to 63 characters. Empty clears it.",
+    "appAliasInvalid": "Use lowercase letters, digits and hyphens, starting with a letter or digit (63 characters at most).",
+    "appAliasIsServerName": "That is the name of another server in this namespace.",
+    "appAliasSaved": "App alias saved",
+    "appAliasSaveFailed": "Failed to save app alias",
+    "appAliasNoEndpoint": "No endpoint uses this namespace yet",
+    "appAddress": "App address",
+    "copyAppAddress": "Copy app address"
   },
   "toolManagement": {
     "toolsOverview": "Tools Overview:",

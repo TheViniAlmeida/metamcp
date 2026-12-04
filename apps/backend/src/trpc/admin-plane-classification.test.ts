@@ -144,7 +144,8 @@ describe("classification", () => {
     // remove and removalImpact, mcpServers.resetErrors), 89 to 94.
     // TEST-EDIT (SPEC, topology removal): six added (removalImpact and remove
     // of endpoints, namespaces and mcpServers), 94 to 100.
-    expect(ALL).toHaveLength(100);
+    // TEST-EDIT (SPEC, per-app route): namespaces.setServerAppAlias, 101.
+    expect(ALL).toHaveLength(101);
   });
 
   it("lists as operator mutations exactly the operator procedures that are mutations", () => {
@@ -154,7 +155,8 @@ describe("classification", () => {
     expect([...ADMIN_PLANE_OPERATOR_MUTATIONS].sort()).toEqual(fromRouter);
     // TEST-EDIT (key powers): four operator mutations added, 21 to 25.
     // TEST-EDIT (SPEC, topology removal): three removals added, 25 to 28.
-    expect(fromRouter).toHaveLength(28);
+    // TEST-EDIT (SPEC, per-app route): namespaces.setServerAppAlias, 29.
+    expect(fromRouter).toHaveLength(29);
   });
 
   it.each([...ADMIN_PLANE_OPERATOR_MUTATIONS])(
@@ -320,6 +322,7 @@ describe("budget classes", () => {
     "frontend.namespaces.create": ["namespace.create"],
     "frontend.namespaces.refreshTools": ["namespace.refresh_tools"],
     "frontend.namespaces.setToolPolicy": ["namespace.tool_policy"],
+    "frontend.namespaces.setServerAppAlias": ["namespace.app_alias"],
     "frontend.namespaces.update": ["namespace.update"],
     "frontend.namespaces.updateToolStatus": ["namespace.tool_status"],
     // TEST-EDIT (SPEC, topology removal): the actions the three removals write.

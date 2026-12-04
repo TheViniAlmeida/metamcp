@@ -58,10 +58,21 @@ export const NamespaceSchema = z.object({
   tool_policy: NamespaceToolPolicyEnum,
 });
 
+/**
+ * The format of a mount's app alias (`namespace_server_mappings.app_alias`,
+ * migration 0049, whose CHECK holds the same pattern): lowercase letters,
+ * digits and hyphens, starting with a letter or digit, at most 63 characters.
+ * One URL path segment that needs no escaping, for the per-app route
+ * `/metamcp/<endpoint>/app/<app>/mcp`.
+ */
+export const APP_ALIAS_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
 // Server within namespace schema - extends McpServerSchema with namespace-specific status
 export const NamespaceServerSchema = McpServerSchema.extend({
   status: McpServerStatusEnum,
   error_status: McpServerErrorStatusEnum.optional(),
+  // The mount's app alias, or null when it has none (migration 0049).
+  app_alias: z.string().nullable().optional(),
 });
 
 // Tool within namespace schema - extends ToolSchema with namespace-specific status and server info
@@ -141,6 +152,24 @@ export const UpdateNamespaceServerStatusRequestSchema = z.object({
 export const UpdateNamespaceServerStatusResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
+});
+
+// Set or clear the app alias of one mount (admin only, migration 0049). The
+// alias names the server on the per-app route; null clears it, and the server
+// stays reachable there by its own name.
+export const SetNamespaceServerAppAliasRequestSchema = z.object({
+  namespaceUuid: z.string().uuid(),
+  serverUuid: z.string().uuid(),
+  appAlias: z
+    .string()
+    .regex(APP_ALIAS_PATTERN, "validation:appAlias.invalid")
+    .nullable(),
+});
+
+export const SetNamespaceServerAppAliasResponseSchema = z.object({
+  success: z.boolean(),
+  message: z.string(),
+  appAlias: z.string().nullable().optional(),
 });
 
 // Namespace tool status management schemas
@@ -245,6 +274,12 @@ export type UpdateNamespaceServerStatusRequest = z.infer<
 export type UpdateNamespaceServerStatusResponse = z.infer<
   typeof UpdateNamespaceServerStatusResponseSchema
 >;
+export type SetNamespaceServerAppAliasRequest = z.infer<
+  typeof SetNamespaceServerAppAliasRequestSchema
+>;
+export type SetNamespaceServerAppAliasResponse = z.infer<
+  typeof SetNamespaceServerAppAliasResponseSchema
+>;
 export type UpdateNamespaceToolStatusRequest = z.infer<
   typeof UpdateNamespaceToolStatusRequestSchema
 >;
@@ -341,6 +376,7 @@ export const DatabaseNamespaceServerSchema = z.object({
   user_id: z.string().nullable(),
   status: McpServerStatusEnum,
   error_status: McpServerErrorStatusEnum,
+  app_alias: z.string().nullable(),
 });
 
 export const DatabaseNamespaceWithServersSchema =

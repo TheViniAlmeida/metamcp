@@ -20,6 +20,13 @@ import { identityMatches, type SessionIdentity } from "./metamcp/session-auth";
 export interface EndpointBinding {
   namespaceUuid: string;
   endpointName: string;
+  /**
+   * The one server a per-app session (`/metamcp/<endpoint>/app/<app>/mcp`)
+   * serves, or absent for a session on the endpoint's own route. Part of the
+   * endpoint half of the binding: a session opened on the aggregate route is
+   * never served on an app route, nor one app's session on another's.
+   */
+  scopeServerUuid?: string;
 }
 
 /**
@@ -60,7 +67,8 @@ export function bindingMatches(
   return (
     binding !== undefined &&
     binding.namespaceUuid === target.namespaceUuid &&
-    binding.endpointName === target.endpointName
+    binding.endpointName === target.endpointName &&
+    (binding.scopeServerUuid ?? null) === (target.scopeServerUuid ?? null)
   );
 }
 

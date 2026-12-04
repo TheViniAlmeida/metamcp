@@ -8,6 +8,8 @@ import {
   ListNamespacesResponseSchema,
   RefreshNamespaceToolsRequestSchema,
   RefreshNamespaceToolsResponseSchema,
+  SetNamespaceServerAppAliasRequestSchema,
+  SetNamespaceServerAppAliasResponseSchema,
   SetNamespaceToolPolicyRequestSchema,
   SetNamespaceToolPolicyResponseSchema,
   UpdateNamespaceRequestSchema,
@@ -93,6 +95,11 @@ export const createNamespacesRouter = (
       userId: string,
       actor: AuditActor,
     ) => Promise<z.infer<typeof UpdateNamespaceToolOverridesResponseSchema>>;
+    setServerAppAlias: (
+      input: z.infer<typeof SetNamespaceServerAppAliasRequestSchema>,
+      userId: string,
+      actor: AuditActor,
+    ) => Promise<z.infer<typeof SetNamespaceServerAppAliasResponseSchema>>;
     setToolPolicy: (
       input: z.infer<typeof SetNamespaceToolPolicyRequestSchema>,
       userId: string,
@@ -225,6 +232,22 @@ export const createNamespacesRouter = (
       .output(UpdateNamespaceToolOverridesResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.updateToolOverrides(
+          input,
+          ctx.user.id,
+          auditActor(ctx),
+        );
+      }),
+
+    // Admin only: set or clear one mount's app alias, the name the server is
+    // reached by on the per-app route `/metamcp/<endpoint>/app/<app>/mcp`
+    // (migration 0049). Curation, same gate as updateServerStatus. It grants
+    // nothing: the same server is reachable on that route by its own name, and
+    // only by a credential the endpoint already accepts.
+    setServerAppAlias: adminProcedure
+      .input(SetNamespaceServerAppAliasRequestSchema)
+      .output(SetNamespaceServerAppAliasResponseSchema)
+      .mutation(async ({ input, ctx }) => {
+        return await implementations.setServerAppAlias(
           input,
           ctx.user.id,
           auditActor(ctx),

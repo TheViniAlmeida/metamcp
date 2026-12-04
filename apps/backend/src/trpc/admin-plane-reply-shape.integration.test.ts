@@ -2476,7 +2476,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
 
   // ---------------------------------------------------------------------------
   describe("the capabilities", () => {
-    it("reports the two markers, contract 4, and the procedure sets", async () => {
+    it("reports the two markers, contract 5, and the procedure sets", async () => {
       const reply = await read("apiKeys.operatorCapabilities", undefined);
 
       expect(reply.status).toBe(200);
@@ -2488,18 +2488,20 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       };
       // TEST-EDIT (SPEC, topology removal): contract 4; the operator set
       // grows to 50 procedures (28 mutations); the markers are unchanged.
-      expect(caps.contract_version).toBe(4);
+      // TEST-EDIT (SPEC, per-app route): namespaces.setServerAppAlias, so
+      // contract 5, 51 procedures, 29 mutations.
+      expect(caps.contract_version).toBe(5);
       expect(caps.markers).toEqual([
         "server-reads-redacted-v1",
         "server-update-metadata-only-v1",
       ]);
-      expect(caps.procedures).toHaveLength(50);
-      expect(caps.mutations).toHaveLength(28);
+      expect(caps.procedures).toHaveLength(51);
+      expect(caps.mutations).toHaveLength(29);
       expect(caps.procedures).toContain("frontend.mcpServers.create");
       expect(caps.procedures).toContain("frontend.mcpServers.update");
     });
 
-    it("reports the grant limit in each scope's budget, beside total, loosen and destroy, at contract 4", async () => {
+    it("reports the grant limit in each scope's budget, beside total, loosen and destroy, at contract 5", async () => {
       process.env.ADMIN_PLANE_BUDGET_OPERATOR_GRANT = "7";
       process.env.ADMIN_PLANE_BUDGET_SYNC_GRANT = "2";
       try {
@@ -2514,7 +2516,8 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
           };
         };
         // TEST-EDIT (SPEC, topology removal): contract 4.
-        expect(caps.contract_version).toBe(4);
+        // TEST-EDIT (SPEC, per-app route): contract 5.
+        expect(caps.contract_version).toBe(5);
         expect(Object.keys(caps.budget.operator).sort()).toEqual([
           "destroy",
           "grant",

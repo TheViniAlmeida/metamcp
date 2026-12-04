@@ -73,6 +73,7 @@ export class NamespacesSerializer {
         created_at: server.created_at.toISOString(),
         user_id: server.user_id,
         status: server.status,
+        app_alias: server.app_alias,
       })),
     };
   }

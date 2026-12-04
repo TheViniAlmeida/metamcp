@@ -238,6 +238,7 @@ export class NamespacesRepository {
         created_at: mcpServersTable.created_at,
         user_id: mcpServersTable.user_id,
         status: namespaceServerMappingsTable.status,
+        app_alias: namespaceServerMappingsTable.app_alias,
       })
       .from(mcpServersTable)
       .innerJoin(
@@ -262,6 +263,7 @@ export class NamespacesRepository {
       created_at: server.created_at,
       user_id: server.user_id,
       status: server.status,
+      app_alias: server.app_alias,
     }));
 
     return {

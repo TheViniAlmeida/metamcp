@@ -9,6 +9,8 @@ import {
   ListNamespacesResponseSchema,
   RefreshNamespaceToolsRequestSchema,
   RefreshNamespaceToolsResponseSchema,
+  SetNamespaceServerAppAliasRequestSchema,
+  SetNamespaceServerAppAliasResponseSchema,
   SetNamespaceToolPolicyRequestSchema,
   SetNamespaceToolPolicyResponseSchema,
   UpdateNamespaceRequestSchema,
@@ -33,11 +35,12 @@ import {
   namespacesRepository,
   toolsRepository,
 } from "../db/repositories";
+import type { AppAliasRefusal } from "../db/repositories/namespace-mappings.repo";
 import { OwnershipRefusal } from "../db/repositories/ownership-invariant";
 import { writeCallerOf } from "../db/repositories/write-caller";
 import { NamespacesSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
-import { withAdminAudit } from "../lib/audit/admin-write";
+import { AdminRuleRefusal, withAdminAudit } from "../lib/audit/admin-write";
 import {
   describeUpdate,
   NAMESPACE_UPDATE_FIELDS,
@@ -70,6 +73,30 @@ function mountsAdded(
       .filter((uuid) => !had.has(uuid)),
   ).size;
 }
+
+/** The fixed refusals of `setServerAppAlias`; nothing of the input is echoed. */
+const APP_ALIAS_REFUSALS = {
+  namespace_not_found: {
+    code: "NOT_FOUND",
+    message: "Namespace not found",
+  },
+  mount_not_found: {
+    code: "NOT_FOUND",
+    message: "That server is not mounted in this namespace.",
+  },
+  alias_taken: {
+    code: "CONFLICT",
+    message: "Another server in this namespace already uses that app alias.",
+  },
+  alias_is_server_name: {
+    code: "CONFLICT",
+    message:
+      "That app alias is the name of another server in this namespace. Choose a different alias.",
+  },
+} as const satisfies Record<
+  AppAliasRefusal,
+  { code: TRPCError["code"]; message: string }
+>;
 
 export const namespacesImplementations = {
   // removalImpact and remove: the leaf-only removal (topology-removal.impl).
@@ -866,6 +893,99 @@ export const namespacesImplementations = {
       };
     } catch (error) {
       logger.error("Error updating tool overrides:", describeDbError(error));
+      return {
+        success: false as const,
+        message: clientSafeMessage(error),
+      };
+    }
+  },
+
+  setServerAppAlias: async (
+    input: z.infer<typeof SetNamespaceServerAppAliasRequestSchema>,
+    userId: string,
+    actor?: AuditActor,
+  ): Promise<z.infer<typeof SetNamespaceServerAppAliasResponseSchema>> => {
+    try {
+      const namespace = await namespacesRepository.findByUuid(
+        input.namespaceUuid,
+      );
+      if (!namespace) {
+        return { success: false as const, message: "Namespace not found" };
+      }
+      // Same ownership rule as the other curation mutations.
+      if (namespace.user_id && namespace.user_id !== userId) {
+        return {
+          success: false as const,
+          message:
+            "Access denied: You can only set app aliases for namespaces you own",
+        };
+      }
+
+      // The write is judged on rows locked in its own transaction; a refusal
+      // rolls it back and, for an admin-plane key, records one denied row.
+      const written = await withAdminAudit(
+        actor,
+        async (...tx) => {
+          const result = await namespaceMappingsRepository.setAppAlias(
+            {
+              namespaceUuid: input.namespaceUuid,
+              serverUuid: input.serverUuid,
+              appAlias: input.appAlias,
+            },
+            ...tx,
+          );
+          if (!result.ok) {
+            const { code, message } = APP_ALIAS_REFUSALS[result.refusal];
+            throw new AdminRuleRefusal(code, message, {
+              action: "namespace.app_alias",
+              target_type: "namespace",
+              target_id: input.namespaceUuid,
+              detail: { rule: result.refusal, server_uuid: input.serverUuid },
+            });
+          }
+          return result;
+        },
+        (result) => ({
+          action: "namespace.app_alias",
+          target_type: "namespace",
+          target_id: input.namespaceUuid,
+          detail: {
+            server_uuid: input.serverUuid,
+            app_alias: result.appAlias,
+            previous: result.previous,
+          },
+        }),
+      );
+
+      return {
+        success: true as const,
+        message:
+          written.appAlias === null ? "App alias cleared" : "App alias set",
+        appAlias: written.appAlias,
+      };
+    } catch (error) {
+      // A human caller's refusal arrives here as thrown (an admin-plane key's
+      // was already turned into a TRPCError after its denied row). Answered
+      // from the fixed table by rule, never from the error's own text.
+      if (error instanceof AdminRuleRefusal) {
+        const rule = error.denial.detail?.rule as AppAliasRefusal | undefined;
+        const refusal =
+          rule !== undefined && rule in APP_ALIAS_REFUSALS
+            ? APP_ALIAS_REFUSALS[rule]
+            : APP_ALIAS_REFUSALS.mount_not_found;
+        throw new TRPCError(refusal);
+      }
+      if (error instanceof TRPCError) throw error;
+      // The database's UNIQUE and CHECK hold the same rules as the checks
+      // above; a race that reaches them answers the same refusal.
+      const code = (error as { cause?: { code?: string } })?.cause?.code;
+      if (code === "23505") {
+        throw new TRPCError({
+          code: APP_ALIAS_REFUSALS.alias_taken.code,
+          message: APP_ALIAS_REFUSALS.alias_taken.message,
+        });
+      }
+      logger.error("Error setting app alias:", describeDbError(error));
       return {
         success: false as const,
         message: clientSafeMessage(error),

@@ -80,7 +80,8 @@ function isPublicMcpTransport(value: string): value is PublicMcpTransport {
 /**
  * Match `path` (still percent-encoded, without a query string, as Express's
  * `req.path` and `req.baseUrl` give it) against exactly
- * `/metamcp/<name>/(mcp|sse|api)`. Returns null for anything else: an extra
+ * `/metamcp/<name>/(mcp|sse|api)` or `/metamcp/<name>/app/<app>/mcp` (the per-app
+ * route, see `matchAppResourcePath`). Returns null for anything else: an extra
  * segment, a trailing slash, an empty or doubled segment, another mount, a
  * transport in another case, a name outside the alphabet above, an encoding
  * that does not decode, or a name that decodes to a dot segment (`.`, `..`,
@@ -90,6 +91,9 @@ export function matchPublicMcpResourcePath(
   path: string,
 ): PublicMcpResourcePath | null {
   const segments = path.split("/");
+  if (segments.length === 6) {
+    return matchAppResourcePath(segments);
+  }
   if (segments.length !== 4) {
     return null;
   }
@@ -124,5 +128,48 @@ export function matchPublicMcpResourcePath(
     path: `${PUBLIC_MCP_MOUNT}/${rawName}/${transport}`,
     name,
     transport,
+  };
+}
+
+/**
+ * The per-app resource `/metamcp/<name>/app/<app>/mcp`: Streamable HTTP only,
+ * `app` as a literal, and `<app>` held to the same closed alphabet and the
+ * same dot-segment rule as the endpoint name. The resource is the per-app URL
+ * itself (a strict client compares the advertised `resource` with the URL it
+ * connected to), while the endpoint `name` decides, as for the endpoint's own
+ * route, whether discovery is served. Whether `<app>` exists is never
+ * consulted, so a guessed app and a real one get the same answer.
+ */
+function matchAppResourcePath(
+  segments: string[],
+): PublicMcpResourcePath | null {
+  const [leading, mount, rawName, literal, rawApp, transport] = segments;
+  if (
+    leading !== "" ||
+    `/${mount}` !== PUBLIC_MCP_MOUNT ||
+    literal !== "app" ||
+    transport !== "mcp" ||
+    rawName === undefined ||
+    rawApp === undefined ||
+    !RESOURCE_NAME_SEGMENT.test(rawName) ||
+    !RESOURCE_NAME_SEGMENT.test(rawApp)
+  ) {
+    return null;
+  }
+  let name: string;
+  let app: string;
+  try {
+    name = decodeURIComponent(rawName);
+    app = decodeURIComponent(rawApp);
+  } catch {
+    return null;
+  }
+  if (name === "." || name === ".." || app === "." || app === "..") {
+    return null;
+  }
+  return {
+    path: `${PUBLIC_MCP_MOUNT}/${rawName}/app/${rawApp}/mcp`,
+    name,
+    transport: "mcp",
   };
 }

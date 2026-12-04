@@ -105,6 +105,38 @@ describe("matchPublicMcpResourcePath refuses everything else", () => {
   });
 });
 
+describe("matchPublicMcpResourcePath and the per-app route", () => {
+  it("matches /metamcp/<name>/app/<app>/mcp as the per-app URL, named by the endpoint", () => {
+    expect(
+      matchPublicMcpResourcePath("/metamcp/claude-connector/app/gw-1/mcp"),
+    ).toEqual({
+      path: "/metamcp/claude-connector/app/gw-1/mcp",
+      name: "claude-connector",
+      transport: "mcp",
+    });
+  });
+
+  it("keeps an app given by its server name, spelled as requested", () => {
+    expect(
+      matchPublicMcpResourcePath("/metamcp/ep/app/My%20Server/mcp")?.path,
+    ).toBe("/metamcp/ep/app/My%20Server/mcp");
+  });
+
+  it.each([
+    ["sse on the per-app route", "/metamcp/ep/app/gw/sse"],
+    ["api on the per-app route", "/metamcp/ep/app/gw/api"],
+    ["another literal", "/metamcp/ep/apps/gw/mcp"],
+    ["an empty app", "/metamcp/ep/app//mcp"],
+    ["a dot-segment app", "/metamcp/ep/app/%2e%2e/mcp"],
+    ["a dot app", "/metamcp/ep/app/./mcp"],
+    ["an undecodable app", "/metamcp/ep/app/%zz/mcp"],
+    ["a trailing slash", "/metamcp/ep/app/gw/mcp/"],
+    ["a quote in the app", '/metamcp/ep/app/a"b/mcp'],
+  ])("refuses %s", (_label, path) => {
+    expect(matchPublicMcpResourcePath(path)).toBeNull();
+  });
+});
+
 describe("drift guards: the grammar names routes that exist", () => {
   const read = (relative: string) =>
     readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
@@ -122,6 +154,12 @@ describe("drift guards: the grammar names routes that exist", () => {
   ])("still serves a public endpoint on /%s", (transport, file) => {
     expect(PUBLIC_MCP_TRANSPORTS).toContain(transport);
     expect(read(file)).toContain(`"/:endpoint_name/${transport}"`);
+  });
+
+  it("serves the per-app route on the Streamable HTTP router", () => {
+    expect(read("../routers/public-metamcp/app-scope.ts")).toContain(
+      '"/:endpoint_name/app/:app_name/mcp"',
+    );
   });
 
   it("lists no transport without a route behind it", () => {
