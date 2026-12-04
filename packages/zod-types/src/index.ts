@@ -9,3 +9,4 @@ export * from "./metamcp.zod";
 export * from "./api-keys.zod";
 export * from "./config.zod";
 export * from "./mcp-request-audit-logs.zod";
+export * from "./upstream-auth-error.zod";

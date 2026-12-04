@@ -32,7 +32,11 @@ import {
   ServerCapabilities,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { McpServerType, McpServerTypeEnum } from "@repo/zod-types";
+import {
+  isRelayedUpstream401,
+  McpServerType,
+  McpServerTypeEnum,
+} from "@repo/zod-types";
 import { useMemoizedFn } from "ahooks";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -286,6 +290,7 @@ export function useConnection({
   const is401Error = useMemoizedFn((error: unknown): boolean => {
     return Boolean(
       (error instanceof SseError && error.code === 401) ||
+      isRelayedUpstream401(error) ||
       (error instanceof Error && error.message.includes("401")) ||
       (error instanceof Error && error.message.includes("Unauthorized")) ||
       // Handle fetch errors that might come from streamable HTTP
